@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import Header from '@/components/Header';
@@ -8,7 +8,7 @@ import { useOutletView } from '@/context/OutletViewContext';
 import { listActiveEmployees } from '@/services/employeeService';
 import { fetchMyMonthAttendance, fetchEmployeeProfileInfo, fetchTeamAttendance, fetchAllTenantAttendance, fetchAttendanceChangeHistory } from '@/services/attendanceService';
 import { fetchHolidaysInRange } from '@/services/holidayService';
-import { fetchTenantLeaveBalances } from '@/services/leaveLedgerService';
+import { fetchTenantLeaveBalances, fetchLeaveBalancesAsOf } from '@/services/leaveLedgerService';
 import {
   fmt, fmtTime12, fmtDuration, dateStr, monthLabel, fullName, scopedToOutlet, isTenantWeeklyOff,
   holidayForEmployee, isBeforeJoining, isShortDay, MONTHLY_LATE_HIGHLIGHT_LIMIT, toTitleCase, probationInfo, isRaniwalaTenant, raniwalaPayableOtHours,
@@ -19,7 +19,7 @@ import { AttendanceContent } from '@/pages/employee/MyAttendancePage';
 import EditAttendanceDayModal from '@/components/EditAttendanceDayModal';
 import AttendanceHistoryModal from '@/components/AttendanceHistoryModal';
 import { useMonthPaidDays, paidDaysBox } from '@/hooks/useMonthPaidDays';
-import { showsNamedLeave, showsSandwichAbsent, UNPAID_LEAVE_LABEL } from '@/lib/paidDays';
+import { showsNamedLeave, showsSandwichAbsent, UNPAID_LEAVE_LABEL, HALF_LEAVE_LABEL } from '@/lib/paidDays';
 
 function getFirstIn(punches) {
   return (punches || [])
@@ -149,20 +149,31 @@ export default function EmployeeCalendarPage() {
     fetchEmployeeProfileInfo(selectedId).then(({ profile }) => setEmpProfile(profile));
   }, [selectedId]);
 
-  // Raniwala: the employee's Earned Leave balance today (same ledger as Leave
-  // Balances and the app); Comp Off comes with the profile above.
+  // Raniwala: the employee's Earned Leave balance (same ledger as Leave
+  // Balances and the app) — today for this month, else on the viewed month's
+  // last day, so a later month's credit (December's 1.5) is not shown in
+  // November. Comp Off comes with the profile above (a counter: today only).
+  const viewMonthEnd = dateStr(new Date(viewYear, viewMonth + 1, 0));
+  const pastMonth = viewMonthEnd < dateStr(new Date(now.getFullYear(), now.getMonth(), 1));
   useEffect(() => {
     setEarnedLeave(null);
     if (!selectedId || !tenant || !isRaniwalaTenant(tenant)) return;
     let cancelled = false;
-    fetchTenantLeaveBalances(tenant.id, [selectedId]).then(({ data, error }) => {
+    const isEarned = (t) => t && !t.is_unlimited && /earned/i.test(t.name || '');
+    const load = pastMonth
+      ? fetchLeaveBalancesAsOf(tenant.id, viewMonthEnd, [selectedId]).then(({ data, error }) => ({
+        error, total: (data[selectedId]?.rows || []).filter((r) => isEarned({ name: r.name })).reduce((s, r) => s + Number(r.days || 0), 0),
+      }))
+      : fetchTenantLeaveBalances(tenant.id, [selectedId]).then(({ data, error }) => ({
+        error, total: (data || []).filter((b) => isEarned(b.leave_type)).reduce((s, b) => s + Number(b.balance || 0), 0),
+      }));
+    load.then(({ error, total }) => {
       if (cancelled) return;
       if (error) return showToast('Could not load leave balance: ' + error.message, 'error');
-      const rows = data.filter((b) => b.leave_type && !b.leave_type.is_unlimited && /earned/i.test(b.leave_type.name));
-      setEarnedLeave(rows.reduce((s, b) => s + Number(b.balance || 0), 0));
+      setEarnedLeave(total);
     });
     return () => { cancelled = true; };
-  }, [selectedId, tenant]);
+  }, [selectedId, tenant, pastMonth, viewMonthEnd]);
 
   // When employee or month/year changes: fetch that month's records
   useEffect(() => {
@@ -330,18 +341,19 @@ export default function EmployeeCalendarPage() {
   // A day with no attendance row: the employee's outlet holiday, their weekly
   // off, else an absence. A weekly off / holiday the sandwich rule took (or,
   // with no present day in the month, every one of them) is Absent / Leave.
-  // A half-day leave date with no punch / Absent: Half Day, the other half
-  // marked present (paidDays' HALF_LEAVE_PRESENT_FROM).
+  // A half-day leave date they did not come in on: Half Day Leave, paid half
+  // (paidDays' HALF_LEAVE_ONLY_FROM). Present the other half reads Present.
   // A weekly off / holiday the sandwich rule left unpaid is Absent, even with
   // the 'Leave' row the DB writes between two unpaid leaves.
   const sandwichAbsent = (rec, date) => showsSandwichAbsent(monthPay.absent, date, rec);
   // Own Marriage / Misfortune Leave (also when HR switched an Earned Leave to
   // one): 'Leave', never Absent, paid in full. Unpaid Leave (or Earned Leave
   // past its balance): 'Leave', not paid. dayLabel names them.
-  const leaveLabel = (rec, date) => (!sandwichAbsent(rec, date) && showsNamedLeave(monthPay.namedLeave[date], rec)
-    ? monthPay.namedLeave[date] : null);
+  const leaveLabel = (rec, date) => (monthPay.halfLeave.has(date) ? HALF_LEAVE_LABEL
+    : !sandwichAbsent(rec, date) && showsNamedLeave(monthPay.namedLeave[date], rec)
+      ? monthPay.namedLeave[date] : null);
   const dayStatus = (rec, dayObj, date) => (sandwichAbsent(rec, date) ? 'Absent' : leaveLabel(rec, date) ? 'Leave' : null)
-    || (monthPay.halfPresent.has(date) ? 'Half Day' : rec?.status)
+    || rec?.status
     || (monthPay.absent.has(date) ? 'Absent' : monthPay.leave.has(date) ? 'Leave'
       : holidayForEmployee(monthHolidays, date, selectedEmp, selectedOutlet) ? 'Holiday'
       : isTenantWeeklyOff(dayObj, tenant, selectedOutlet, selectedEmp) ? 'Weekend'
@@ -370,6 +382,8 @@ export default function EmployeeCalendarPage() {
     else if (s === 'Half Day') stats.halfDay++;
     else if (s === 'Mispunch') stats.mispunch++;
     else if (s === 'Leave' && leaveLabel(rec, date) === UNPAID_LEAVE_LABEL) stats.unpaidLeave++;
+    // Half Day Leave: half leave, half absent.
+    else if (s === 'Leave' && leaveLabel(rec, date) === HALF_LEAVE_LABEL) { stats.leave += 0.5; stats.absent += 0.5; }
     else if (s === 'Leave') stats.leave++;
     else stats.absent++;
     if (rec?.early_late_flag) stats.earlyLate++;
@@ -653,18 +667,18 @@ export default function EmployeeCalendarPage() {
             );
           })()}
           {raniwala && selectedId && earnedLeave !== null && [
-            ['fa-umbrella-beach', 'Earned Leave', earnedLeave],
-            ['fa-business-time', 'Comp Off', Number(empProfile?.comp_off_balance || 0)],
-          ].map(([icon, label, bal]) => {
+            ['fa-umbrella-beach', 'Earned Leave', earnedLeave, pastMonth ? `on ${fmt.date(viewMonthEnd)}` : 'today'],
+            ['fa-business-time', 'Comp Off', Number(empProfile?.comp_off_balance || 0), 'today'],
+          ].map(([icon, label, bal, when]) => {
             const tone = bal < 0 ? 'var(--danger)' : bal === 0 ? 'var(--text-muted)' : 'var(--purple)';
             return (
-              <span key={label} title={`${label} balance today`} style={{
+              <span key={label} title={`${label} balance ${when}`} style={{
                 display: 'inline-flex', alignItems: 'center', gap: 6,
                 color: tone, border: `1px solid ${tone}`, borderRadius: 20,
                 padding: '3px 12px', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap',
               }}>
                 <i className={`fas ${icon}`} />
-                {label} balance: {Number.isInteger(bal) ? bal : bal.toFixed(1).replace(/\.0$/, '')}
+                {label} balance{pastMonth ? ` (${when})` : ''}: {Number.isInteger(bal) ? bal : bal.toFixed(1).replace(/\.0$/, '')}
               </span>
             );
           })}
@@ -795,7 +809,7 @@ export default function EmployeeCalendarPage() {
                             {rwLeave ? (label || 'On Leave') : status}
                           </span>
                           {rwLeave && label && (
-                            <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{unpaidLeave ? 'Not paid' : 'Paid, full day'}</div>
+                            <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{unpaidLeave ? 'Not paid' : label === HALF_LEAVE_LABEL ? 'Other half not worked, half day pay' : 'Paid, full day'}</div>
                           )}
                           {offTaken && (
                             <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>

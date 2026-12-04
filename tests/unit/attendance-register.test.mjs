@@ -2,7 +2,7 @@
 // Run: node --test tests/unit
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDayRows, buildRegister, buildAbsenteeGrid, raniwalaDayStatus, dayTypeFor, registerOutletScope, MAX_ABSENCE_DAYS } from '../../src/lib/attendanceRegister.js';
+import { buildDayRows, buildRegister, buildAbsenteeGrid, raniwalaDayStatus, dayTypeFor, registerOutletScope, registerCode, MAX_ABSENCE_DAYS } from '../../src/lib/attendanceRegister.js';
 
 const punches = (...times) => times.map((t, i) => ({ punch_time: t, punch_type: i === 0 ? 'in' : 'out' }));
 const rec = (status, total_hours, ...times) => ({ status, total_hours, punches: punches(...times) });
@@ -274,19 +274,31 @@ test('register: unpaidOffDates (Run Payroll) turn WO / HOL into A, never an HR w
   assert.equal(marked.counts.HOL, undefined);
 });
 
-test('from Nov 2026 an approved half-day leave date with no row or Absent is Half Day (HF)', () => {
-  // Mon 9 – Fri 13 Nov 2026.
+test('from Nov 2026 an approved half-day leave the other half was not worked is Half Day Leave (HL); worked = Present', () => {
+  // Mon 9 – Fri 13 Nov 2026 (user, 4 Dec 2026).
   const half = (date, half_day = 'first_half') => ({ profile_id: 'e1', status: 'Approved', start_date: date, end_date: date, half_day });
+  const autoRow = { ...rec('Leave', 0), location: 'Half-day leave (auto)' };
   const [entry] = build({
     fromDate: '2026-11-09', toDate: '2026-11-13', today: '2026-11-28',
-    attByProfile: { e1: { '2026-11-10': rec('Absent', 0), '2026-11-09': rec('Present', 9, '10:00', '19:00') } },
-    leaves: [half('2026-11-10', 'second_half'), half('2026-11-12'), half('2026-11-13'), half('2026-11-13', 'second_half')],
+    attByProfile: { e1: {
+      '2026-11-09': rec('Present', 5, '14:00', '19:00'),   // half-day leave, other half worked
+      '2026-11-10': rec('Absent', 0),
+      '2026-11-11': autoRow,
+    } },
+    leaves: [half('2026-11-09'), half('2026-11-10', 'second_half'), half('2026-11-11'), half('2026-11-12'), half('2026-11-13'), half('2026-11-13', 'second_half')],
   });
   const s = statuses(entry);
-  assert.equal(s['2026-11-10'], 'Half Day');
-  assert.equal(s['2026-11-12'], 'Half Day');
+  assert.equal(s['2026-11-09'], 'Present');
+  assert.equal(s['2026-11-10'], 'Leave');
+  assert.equal(s['2026-11-11'], 'Leave');
+  assert.equal(s['2026-11-12'], 'Leave');
   assert.equal(s['2026-11-13'], 'Leave');   // both halves: a day of leave
-  assert.equal(s['2026-11-11'], 'Absent');
+  const label = Object.fromEntries(entry.rows.map((r) => [r.date, r.leaveLabel || null]));
+  assert.equal(label['2026-11-10'], 'Half Day Leave');
+  assert.equal(label['2026-11-11'], 'Half Day Leave');
+  assert.equal(label['2026-11-12'], 'Half Day Leave');
+  assert.equal(label['2026-11-13'] ?? null, null);
+  assert.deepEqual(entry.rows.map(registerCode), ['P', 'HL', 'HL', 'HL', 'L']);
 });
 
 test('register: Own Marriage / Misfortune Leave = ML / MFL, Unpaid Leave = UL, an unpaid sandwiched Leave row = A', () => {

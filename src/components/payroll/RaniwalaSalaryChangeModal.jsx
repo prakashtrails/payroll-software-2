@@ -9,7 +9,7 @@ import { withEffectiveDates } from '@/lib/salaryAsOf';
 import {
   raniwalaStructure, raniwalaPf, raniwalaEsic, raniwalaPfStatus, raniwalaEsicStatus,
   withStatutorySwitch, statutoryReasonText, PF_STATUS_TEXT, ESIC_STATUS_TEXT, hasUan,
-  raniwalaCtcIsGross, raniwalaPfMandatory, RANIWALA_RULES,
+  raniwalaCtcIsGross, raniwalaCtcVsGross, raniwalaPfMandatory, RANIWALA_RULES,
 } from '@/lib/raniwalaPayroll';
 
 // Raniwala: change an employee's salary — and whether PF / ESIC is deducted —
@@ -119,6 +119,14 @@ export default function RaniwalaSalaryChangeModal({ show, onClose, employee, ten
   // CTC = Gross means no PF above the compulsory Basic (raniwalaCtcIsGross).
   const ctcFrom = form.ctc === '' ? current.ctc : Number(form.ctc);
   const ctcIsGross = raniwalaCtcIsGross(ctcFrom, grossFrom);
+  // Gross above the CTC (user, 3 Dec 2026): the CTC is the in-hand, so the
+  // actual gross is the CTC and the rest of the gross is the Gross Adj. CTC
+  // at or above the gross: no Gross Adj, so an old actual gross goes. Only
+  // when HR changes the gross or CTC and leaves the actual gross empty.
+  const ctcVs = raniwalaCtcVsGross(ctcFrom, grossFrom);
+  const autoActual = (form.gross !== '' || form.ctc !== '') && form.actualGross === '' && ctcVs
+    ? (ctcVs === 'below' ? ctcFrom : (current.actualGross != null ? 0 : null))
+    : null;
 
   // PF / ESIC today, and in the chosen month once this is saved.
   const now = ymOf(minMonth);
@@ -165,7 +173,7 @@ export default function RaniwalaSalaryChangeModal({ show, onClose, employee, ten
       return showToast(`A salary change from ${laterLabel} is already saved — pick ${laterLabel} or later for a new salary (PF / ESIC alone can still start earlier)`, 'error');
     }
     if (form.gross !== '' && !(newGross > 0)) return showToast('New monthly gross must be more than 0', 'error');
-    const actualFrom = form.actualGross === '' ? current.actualGross : Number(form.actualGross);
+    const actualFrom = form.actualGross === '' ? (autoActual ?? current.actualGross) : Number(form.actualGross);
     if (actualFrom != null && actualFrom > grossFrom) return showToast(`Actual gross (${inr(actualFrom)}) cannot be above the gross — enter a new actual gross, or 0 to remove it`, 'error');
     setSaving(true);
     try {
@@ -182,7 +190,7 @@ export default function RaniwalaSalaryChangeModal({ show, onClose, employee, ten
           profileId: employee.id,
           gross: newGross || null,
           ctc: form.ctc === '' ? null : form.ctc,
-          actualGross: form.actualGross === '' ? null : form.actualGross,
+          actualGross: form.actualGross === '' ? autoActual : form.actualGross,
           effectiveFrom,
           source: 'salary change',
           note,
@@ -275,6 +283,10 @@ export default function RaniwalaSalaryChangeModal({ show, onClose, employee, ten
                     : ' PF will not be deducted.'}
                   {esicAt.on ? ` ESIC still applies (Basic ${inr(structure.basic)} is ${inr(RANIWALA_RULES.esicBasicLimit)} or less).` : ''}
                 </div>
+              ) : ctcVs === 'below' && !raniwalaPfMandatory(grossFrom) ? (
+                <div className="form-hint" style={{ fontWeight: 600 }}>
+                  Gross above CTC: the CTC {inr(ctcFrom)} is the in-hand and the rest, {inr(grossFrom - ctcFrom)}, is Gross Adj. PF will not be deducted.
+                </div>
               ) : (
                 <div className="form-hint">Gross {inr(grossFrom)} + employer PF {inr(pfAmt.employer)} + employer ESIC {inr(esicAmt.employer)} = {inr(grossFrom + pfAmt.employer + esicAmt.employer)}. Same as gross = no PF.</div>
               )}
@@ -283,7 +295,12 @@ export default function RaniwalaSalaryChangeModal({ show, onClose, employee, ten
               <label className="form-label">New Actual Gross (₹)</label>
               <input type="number" min="0" className="form-input" placeholder="Empty = keep · 0 = remove"
                 value={form.actualGross} onChange={(e) => setForm({ ...form, actualGross: e.target.value })} />
-              <div className="form-hint">Only for staff paid on a lower actual gross (Gross Advance).</div>
+              <div className="form-hint">
+                {autoActual > 0
+                  ? <strong>Empty = {inr(autoActual)}, the CTC (gross above CTC), Gross Adj {inr(grossFrom - autoActual)}. </strong>
+                  : autoActual === 0 ? <strong>Empty = removed (CTC is not below the gross, no Gross Adj). </strong> : null}
+                Only for staff paid on a lower actual gross (Gross Advance).
+              </div>
             </div>
           </div>
 

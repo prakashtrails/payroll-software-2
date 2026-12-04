@@ -94,6 +94,33 @@ test('CTC equal to gross: no PF above the compulsory Basic', async () => {
   assert.equal(pfS({ gross: 40000, ctc: 40000, settings: { pf_switches: [{ from: '2026-12', on: true }] }, ...at }).on, true);
 });
 
+// CTC against gross (user, 3 Dec 2026): CTC above = PF on top, gross above
+// CTC = no PF (the CTC is the in-hand, the rest Gross Adj).
+test('CTC vs gross: above = PF whatever the tick, below = no PF and the CTC is the in-hand', async () => {
+  const { raniwalaPfStatus: pfS, raniwalaCtcVsGross: vs, raniwalaInHandFromCtc: inHand } = await import('../../src/lib/raniwalaPayroll.js');
+  const at = { year: 2026, month: 11 };
+  assert.equal(vs(43250, 40000), 'above');
+  assert.equal(vs(40000.4, 40000), 'same');   // rupees, not paise
+  assert.equal(vs(35000, 40000), 'below');
+  assert.equal(vs(null, 40000), null);
+  assert.equal(vs(35000, 0), null);
+  assert.equal(inHand(35000, 40000), 35000);
+  assert.equal(inHand(43250, 40000), null);
+  // Above: on even with HR's tick off and no UAN; one month can be switched off.
+  const above = pfS({ gross: 40000, ctc: 43250, settings: { pf_applicable: false }, ...at });
+  assert.deepEqual([above.on, above.reason, above.canSwitchMonth], [true, 'ctc-above-gross', true]);
+  const offDec = pfS({ gross: 40000, ctc: 43250, settings: { pf_off_months: ['2026-12'] }, ...at });
+  assert.deepEqual([offDec.on, offDec.reason], [false, 'off-month']);
+  // Below: off, even with a UAN.
+  const below = pfS({ gross: 40000, ctc: 35000, uan: true, ...at });
+  assert.deepEqual([below.on, below.reason, below.canSwitchMonth], [false, 'ctc-below-gross', false]);
+  // Compulsory Basic and HR's sheet switch still come first.
+  assert.equal(pfS({ gross: 20000, ctc: 15000, ...at }).reason, 'compulsory');
+  assert.equal(pfS({ gross: 40000, ctc: 35000, settings: { pf_switches: [{ from: '2026-12', on: true }] }, ...at }).on, true);
+  // No CTC: the UAN / HR tick rule as before.
+  assert.equal(pfS({ gross: 40000, uan: true, ...at }).reason, 'uan');
+});
+
 // A slip keeps the CTC of its own month (30 Nov 2026): the stored CTC wins
 // over the employee record's CTC today.
 test('payslip CTC: stored month CTC wins over today', async () => {

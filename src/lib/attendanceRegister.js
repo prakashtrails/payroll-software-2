@@ -2,7 +2,7 @@
 // Absentees). Pure — no Supabase, no React — so the rules are unit
 // tested (tests/unit/attendance-register.test.mjs).
 import { dateStr, getTenantWeeklyOffDays, comparePunches } from './helpers.js';
-import { RANIWALA_SHEET_SETTLED_MONTHS, halfLeaveMarkedPresent, leaveDayLabel, NAMED_LEAVES, UNPAID_LEAVE_LABEL } from './paidDays.js';
+import { RANIWALA_SHEET_SETTLED_MONTHS, halfLeaveNotWorked, leaveDayLabel, NAMED_LEAVES, UNPAID_LEAVE_LABEL, HALF_LEAVE_LABEL } from './paidDays.js';
 
 // Absent/Leave days are worked out per calendar day, so a mistyped year in
 // the From box (e.g. 0026) can't be allowed to loop over centuries.
@@ -59,7 +59,8 @@ export function raniwalaDayStatus(rec) {
  * joining, holidays of the employee's outlet and their weekly off are neither
  * — same precedence as My Team's calendar (holiday, then leave, then weekly off).
  * A working day on approved half-day leave with no row, or scored Absent, is
- * 'Half Day' (the other half marked present, paidDays' HALF_LEAVE_PRESENT_FROM).
+ * 'Leave' labelled Half Day Leave (register code HL: the other half not
+ * worked, paid half — paidDays' HALF_LEAVE_ONLY_FROM).
  *
  * `leaves` are the tenant's leave requests of any status; only an Approved
  * one makes a day 'Leave'. A 'Leave' day also gets `leaveLabel` (paidDays
@@ -108,11 +109,11 @@ export function buildDayRows({
     const offDays = getTenantWeeklyOffDays(tenant, outlet, emp);
     const workingDay = (date) => !isHolidayFor(emp, outlet, holidaysByDate, date)
       && !offDays.includes(new Date(`${date}T00:00:00`).getDay());
-    const halfPresent = (date, rec) => workingDay(date)
-      && halfLeaveMarkedPresent(approvedByProfile[emp.id], date, rec);
+    const halfLeaveOnly = (date, rec) => workingDay(date)
+      && halfLeaveNotWorked(approvedByProfile[emp.id], date, rec);
     const label = (leave, date) => leaveDayLabel(leave, date, unpaidLeaveTypes);
     const rows = Object.keys(am).map((date) => {
-      if (halfPresent(date, am[date])) return { date, rec: am[date], status: 'Half Day', leave: approvedOn(date) };
+      if (halfLeaveOnly(date, am[date])) return { date, rec: am[date], status: 'Leave', leave: approvedOn(date), leaveLabel: HALF_LEAVE_LABEL };
       const status = raniwalaDayStatus(am[date]);
       const approved = approvedOn(date);
       // No punch, but an approved full-day leave over the date: that leave.
@@ -127,8 +128,8 @@ export function buildDayRows({
       if (emp.join_date && date < emp.join_date) return;
       if (isHolidayFor(emp, outlet, holidaysByDate, date)) return;
       const leave = approvedOn(date);
-      if (leave && halfPresent(date, null)) {
-        rows.push({ date, rec: null, status: 'Half Day', leave });
+      if (leave && halfLeaveOnly(date, null)) {
+        rows.push({ date, rec: null, status: 'Leave', leave, leaveLabel: HALF_LEAVE_LABEL });
       } else if (leave) {
         rows.push({ date, rec: null, status: 'Leave', leave, leaveLabel: label(leave, date) });
       } else if (!offDays.includes(weekday)) {
@@ -148,12 +149,15 @@ export const REGISTER_CODES = {
   Leave: 'L', Absent: 'A', 'Comp Off': 'CO', 'Weekly Off': 'WO', Holiday: 'HOL',
 };
 // Leave codes: L (Earned Leave, Comp Off …) and the named ones (NAMED_LEAVES):
-// UL = Unpaid Leave, ML = Own Marriage Leave, MFL = Misfortune Leave.
-export const LEAVE_CODES = new Set(['L', ...Object.values(NAMED_LEAVES).map(([, code]) => code)]);
+// UL = Unpaid Leave, ML = Own Marriage Leave, MFL = Misfortune Leave,
+// HL = Half Day Leave with the other half not worked (paid half).
+export const HALF_LEAVE_CODE = 'HL';
+export const LEAVE_CODES = new Set(['L', HALF_LEAVE_CODE, ...Object.values(NAMED_LEAVES).map(([, code]) => code)]);
 
 /** The register code of a buildDayRows row. */
 export function registerCode(row) {
   if (row.status === 'Absent' && (row.rec?.punches || []).length) return 'MP';
+  if (row.status === 'Leave' && row.leaveLabel === HALF_LEAVE_LABEL) return HALF_LEAVE_CODE;
   if (row.status === 'Leave' && row.leaveLabel) return NAMED_LEAVES[row.leaveLabel][1];
   return REGISTER_CODES[row.status] || row.status || '';
 }

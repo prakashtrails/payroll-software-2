@@ -494,25 +494,32 @@ test('rangePaidSummary: never present in the month -> 0 paid, every weekly off /
   assert.deepEqual(r.sandwichDates, ['2026-11-01', '2026-11-08', '2026-11-09', '2026-11-15', '2026-11-22']);
 });
 
-test('from Nov 2026 a half-day leave date with no punch or Absent is a Half Day: other half present, paid in full', () => {
-  // November 2026: 30 days, Sundays on 1/8/15/22/29. Thu 12 Nov = Jaishri Dhir (409).
+test('from Nov 2026 a half-day leave with the other half not worked pays half; worked the other half pays in full', () => {
+  // November 2026: 30 days, Sundays on 1/8/15/22/29 (user, 4 Dec 2026).
   const half = (date, half_day = 'first_half', leave_type = 'Earned Leave') => ({ start_date: date, end_date: date, leave_type, half_day });
   const att = worked(11, { '2026-11-12': null, '2026-11-13': null, '2026-11-16': null });
   att['2026-11-11'] = { status: 'Absent', total_hours: 0 };
+  att['2026-11-17'] = { status: 'Leave', total_hours: 0, location: 'Half-day leave (auto)' };       // the DB's row (20261204_1)
+  att['2026-11-18'] = { status: 'Half Day', total_hours: 0, location: 'Half-day leave (auto)' };    // the DB's row before 20261204_1
+  att['2026-11-19'] = { status: 'Present', total_hours: 4.5 };                                      // other half worked
   const r = calendarPaidDays({
     year: 2026, month: 10, emp: emp(), tenant, outlet: office, attByDate: att, today: '2026-12-05',
     leaves: [
-      half('2026-11-11', 'second_half'),             // scored Absent: half present
-      half('2026-11-12'),                            // no punch: half present
-      half('2026-11-13', 'first_half', 'Unpaid Leave'), // unpaid half: the leave half is still lost
-      half('2026-11-16'), half('2026-11-16', 'second_half'), // both halves: a day of leave, not present
+      half('2026-11-11', 'second_half'),             // scored Absent: half unpaid
+      half('2026-11-12'),                            // no punch: half unpaid
+      half('2026-11-13', 'first_half', 'Unpaid Leave'), // unpaid half, not worked: nothing paid
+      half('2026-11-16'), half('2026-11-16', 'second_half'), // both halves: a day of leave, paid
+      half('2026-11-17'), half('2026-11-18'),        // auto rows: half unpaid each
+      half('2026-11-19'),                            // worked the other half: paid in full
     ],
     unpaidLeaveTypes: ['Unpaid Leave'],
   });
-  assert.equal(r.unpaidDays, 0.5);
-  assert.equal(r.paidDays, 29.5);
-  assert.equal(r.presentDays, 21 + 1.5);  // 21 full days + three half days
-  assert.ok(r.presentDates.some((d) => d.date === '2026-11-12' && d.days === 0.5));
+  assert.equal(r.unpaidDays, 0.5 * 4 + 1);
+  assert.equal(r.paidDays, 30 - 3);
+  assert.deepEqual(r.halfLeaveDates, ['2026-11-11', '2026-11-12', '2026-11-13', '2026-11-17', '2026-11-18']);
+  assert.equal(r.presentDays, 25 - 7 + 0.5);  // 25 working days, 7 of them on leave; 19 Nov half worked
+  assert.ok(!r.presentDates.some((d) => d.date === '2026-11-12'));
+  assert.ok(r.unpaidDates.some((d) => d.date === '2026-11-12' && d.days === 0.5 && d.why === 'Half-day leave, other half not worked'));
 });
 
 test('before Nov 2026 a half-day leave date with no punch keeps its missing half unpaid', () => {

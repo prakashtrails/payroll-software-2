@@ -255,7 +255,8 @@ export async function listLeaversSince(tenantId, since) {
  * sets a leaver Inactive the day after their exit date (20261024_4), but
  * their last month is still paid — up to the exit date only. An Active
  * employee with a non-cancelled offboarding ending on or after `monthStart`
- * carries that `exit_date` too; payroll pays no day after it.
+ * carries that `exit_date` too; payroll pays no day after it. Employees who
+ * join after the month's last day are left out.
  */
 export async function listPayrollEmployees(tenantId, monthStart) {
   const [activeRes, exitRes, leaversRes] = await Promise.all([
@@ -271,7 +272,13 @@ export async function listPayrollEmployees(tenantId, monthStart) {
   const withExit = (e) => (exitOn[e.id] ? { ...e, exit_date: exitOn[e.id] } : e);
   const activeIds = new Set(activeRes.data.map((e) => e.id));
   const leavers = leaversRes.data.filter((e) => !activeIds.has(e.id));
-  const all = [...activeRes.data.map(withExit), ...leavers].sort((a, b) => (a.first_name || '').localeCompare(b.first_name || ''));
+  // Someone who joins after the month is not in it (a December joiner is not
+  // on November's salary sheet). No join date: kept, as before.
+  const [y, m] = monthStart.split('-').map(Number);
+  const monthEnd = `${monthStart.slice(0, 7)}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+  const all = [...activeRes.data.map(withExit), ...leavers]
+    .filter((e) => !e.join_date || e.join_date <= monthEnd)
+    .sort((a, b) => (a.first_name || '').localeCompare(b.first_name || ''));
   return { data: all, error: activeRes.error || exitRes.error || leaversRes.error };
 }
 

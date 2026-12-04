@@ -76,6 +76,26 @@ export const raniwalaEsicMandatory = (gross) => raniwalaEsicCovered(fullBasicOf(
 export const raniwalaCtcIsGross = (ctc, gross) =>
   Number(ctc) > 0 && Number(gross) > 0 && Math.round(Number(ctc)) === Math.round(Number(gross));
 
+/**
+ * CTC against the monthly gross (user, 3 Dec 2026, the Nov 2026 increments):
+ *   'above'  CTC > gross — the employer's PF is on top, so PF applies
+ *   'same'   CTC = gross — no PF
+ *   'below'  gross > CTC — the CTC is the in-hand (actual gross) and the rest
+ *            of the gross is the Gross Advance (Gross Adj); no PF
+ * null when either is not filled. Rupees are compared, so paise do not count.
+ */
+export function raniwalaCtcVsGross(ctc, gross) {
+  const c = Math.round(Number(ctc) || 0);
+  const g = Math.round(Number(gross) || 0);
+  if (!(c > 0 && g > 0)) return null;
+  if (c > g) return 'above';
+  return c === g ? 'same' : 'below';
+}
+
+/** Gross above the CTC: the actual gross (in-hand) is the CTC; otherwise none. */
+export const raniwalaInHandFromCtc = (ctc, gross) =>
+  (raniwalaCtcVsGross(ctc, gross) === 'below' ? Number(ctc) : null);
+
 /** A UAN is on file for the employee (profiles.pf_number). */
 export const hasUan = (emp) => String(emp?.pf_number ?? '').trim() !== '';
 /** 'YYYY-MM' for a 0-indexed month: the key of employee_payroll_settings.pf_off_months. */
@@ -124,6 +144,8 @@ export const PF_STATUS_TEXT = {
   'off-month': 'Switched off for this month (HR)',
   off: 'Switched off (HR)',
   'ctc-gross': 'No — CTC = Gross (no PF on top)',
+  'ctc-below-gross': 'No — Gross above CTC (CTC is the in-hand, the rest is Gross Adj)',
+  'ctc-above-gross': 'Yes — CTC above Gross (PF on top)',
 };
 
 /**
@@ -132,6 +154,10 @@ export const PF_STATUS_TEXT = {
  *               HR's tick nor a month switch can take it off
  *   ctc-gross   the month's CTC equals the gross (raniwalaCtcIsGross) — off,
  *               above the compulsory Basic only (user, 30 Nov 2026)
+ *   ctc-below-gross  the gross is above the CTC — off, the CTC is the
+ *               in-hand and the rest Gross Adj (user, 3 Dec 2026), UAN or not
+ *   ctc-above-gross  the CTC is above the gross — on (user, 3 Dec 2026),
+ *               whatever HR's tick; a single month can still be switched off
  *   off-month   HR switched PF off for this month only (pf_off_months)
  *   uan         a UAN is on file — on for good (user, 23 Nov 2026: "if UAN
  *               no is filled his PF is on for forever, HR can turn off
@@ -153,7 +179,14 @@ export function raniwalaPfStatus({ gross, uan = false, settings = null, year = n
     return { on: sheet.on, reason: sheet.on ? 'sheet-on' : 'sheet-off', canSwitchMonth: sheet.on, from: sheet.from };
   }
   if (raniwalaPfMandatory(gross)) return { on: true, reason: 'compulsory', canSwitchMonth: false };
-  if (raniwalaCtcIsGross(ctc, gross)) return { on: false, reason: 'ctc-gross', canSwitchMonth: false };
+  const vs = raniwalaCtcVsGross(ctc, gross);
+  if (vs === 'same') return { on: false, reason: 'ctc-gross', canSwitchMonth: false };
+  if (vs === 'below') return { on: false, reason: 'ctc-below-gross', canSwitchMonth: false };
+  if (vs === 'above') {
+    return offMonth
+      ? { on: false, reason: 'off-month', canSwitchMonth: true }
+      : { on: true, reason: 'ctc-above-gross', canSwitchMonth: true };
+  }
   const standing = uan || settings?.pf_applicable !== false;
   if (standing && offMonth) return { on: false, reason: 'off-month', canSwitchMonth: true };
   if (uan) return { on: true, reason: 'uan', canSwitchMonth: true };

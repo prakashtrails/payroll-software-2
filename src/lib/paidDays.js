@@ -9,12 +9,17 @@ import { leaveDays } from './halfDayLeave.js';
 //   2026-09: "Sep Attendance & Remaining Leave balance.xlsx" (migration 20261010_6)
 export const RANIWALA_SHEET_SETTLED_MONTHS = ['2026-09'];
 
-// From this date an approved half-day leave on a day with no punch (or one
-// scored Absent) is a Half Day, not an absence: the leave covers one half and
-// the other half is marked present, so the day is paid in full (user, 28 Nov
-// 2026 — Jaishri Dhir, 409, 12 Nov). Before it (October, already paid) the
-// missing half stays unpaid.
-export const HALF_LEAVE_PRESENT_FROM = '2026-11-01';
+// From this date an approved half-day leave on a working day they did not
+// come in (no punch, Absent, or the DB's 'Half-day leave (auto)' row) shows as
+// Half Day Leave and pays half: the leave half only (user, 4 Dec 2026: "if
+// only taken half day leave and not present another half means half day pay";
+// 28 Nov had the other half marked present, paid in full). Present the other
+// half = Present, a full day (20261031_1). Before it (October, already paid)
+// the missing half was unpaid too, but the day was not named.
+export const HALF_LEAVE_ONLY_FROM = '2026-11-01';
+export const HALF_LEAVE_LABEL = 'Half Day Leave';
+// attendance.location of the row the DB writes for such a day (20261128_1, 20261204_1).
+export const HALF_LEAVE_AUTO_LOCATION = 'Half-day leave (auto)';
 
 // Leave days the attendance screens and the Master Report name by type
 // instead of "On Leave" / "Absent" (Raniwala, 28 Nov 2026):
@@ -106,11 +111,16 @@ export function singleHalfLeaveOn(leaves, date) {
   return halves.size === 1 ? [...halves][0] : null;
 }
 
-/** HALF_LEAVE_PRESENT_FROM's rule: `date` (with attendance row `rec`, or
- * none) is marked Half Day present because of its approved half-day leave. */
-export function halfLeaveMarkedPresent(leaves, date, rec) {
-  return date >= HALF_LEAVE_PRESENT_FROM && (!rec || rec.status === 'Absent')
-    && !!singleHalfLeaveOn(leaves, date);
+/** HALF_LEAVE_ONLY_FROM's rule: `date` (with attendance row `rec`, or none)
+ * is on approved half-day leave and they did not come in for the other half —
+ * no row, Absent, or the DB's own row for it (HALF_LEAVE_AUTO_LOCATION, 'Leave'
+ * or, before 20261204_1, 'Half Day') with no hours. Shown as Half Day Leave,
+ * paid for the leave half only. Callers check it is a working day. */
+export function halfLeaveNotWorked(leaves, date, rec) {
+  if (date < HALF_LEAVE_ONLY_FROM || !singleHalfLeaveOn(leaves, date)) return false;
+  if (!rec || rec.status === 'Absent') return !(Number(rec?.total_hours) > 0);
+  return rec.location === HALF_LEAVE_AUTO_LOCATION && ['Leave', 'Half Day'].includes(rec.status)
+    && !(Number(rec.total_hours) > 0);
 }
 
 /**
@@ -141,8 +151,9 @@ export function halfLeaveMarkedPresent(leaves, date, rec) {
  * (Half Day or better; the DB marks it Present since 20261031_1, which counts
  * as the worked half only, under a full day's hours) and the leave is of a
  * paid type, else what is missing is unpaid. Both halves of a date approved = a whole day of leave.
- * From HALF_LEAVE_PRESENT_FROM, a half-day leave date with no punch or
- * scored Absent is a Half Day: the other half is marked present.
+ * From HALF_LEAVE_ONLY_FROM, a half-day leave date they did not come in on
+ * (halfLeaveNotWorked) is Half Day Leave: the leave half paid (if paid leave),
+ * the other half unpaid — half a day's pay.
  * A full-day leave date they punched on (20261024_6) is scored from the
  * punches, and the approved paid leave still covers whatever the punches
  * don't (Half Day / Absent / Mispunch stay paid).
@@ -178,8 +189,8 @@ export function halfLeaveMarkedPresent(leaves, date, rec) {
  *
  * Returns `{ paidDays, paidBeforeLate, presentDays, daysCounted, unpaidDays,
  * lateCount, lateDeduction, sandwichDates, neverPresent, presentDates,
- * unpaidDates, halfPresentDates }` (halfPresentDates: half-day leave dates
- * with no punch / Absent shown as Half Day, HALF_LEAVE_PRESENT_FROM) — the last two list the dates behind presentDays /
+ * unpaidDates, halfLeaveDates }` (halfLeaveDates: half-day leave dates they
+ * did not come in on, shown as Half Day Leave, HALF_LEAVE_ONLY_FROM) — presentDates / unpaidDates list the dates behind presentDays /
  * unpaidDays as `{ date, days, why }`. daysCounted is how many days of
  * the month were counted (the whole month once it is over). paidDays is
  * daysCounted minus unpaid days, with the tenant's late-coming ladder already
@@ -241,8 +252,9 @@ export function calendarPaidDays({
     if (emp.join_date && date < emp.join_date) return false;
     if (emp.exit_date && date > emp.exit_date) return false;
     const rec = attByDate[date];
-    // A half-day leave date marked Half Day present is not an absence.
-    if (halfLeaveMarkedPresent(leaves, date, rec)) return false;
+    // A half-day leave date is not an absence for the sandwich rule, even
+    // with the other half not worked (as before 4 Dec 2026).
+    if (halfLeaveNotWorked(leaves, date, rec)) return false;
     return !rec || (NO_PUNCH_STATUSES.includes(rec.status) && !(Number(rec.total_hours) > 0));
   };
   const onFullDayLeave = (date) => leavesOn(date).some((lr) => !lr.half_day);
@@ -288,8 +300,8 @@ export function calendarPaidDays({
   // The dates behind the counts (Low Attendance hover): { date, days, why }.
   const presentDates = [];
   const unpaidDates = [];
-  // Half-day leave dates marked Half Day present (HALF_LEAVE_PRESENT_FROM).
-  const halfPresentDates = [];
+  // Half-day leave dates they did not come in on (HALF_LEAVE_ONLY_FROM).
+  const halfLeaveDates = [];
   const unpaid = (date, days, why) => {
     if (days <= 0) return;
     unpaidDays += days;
@@ -319,18 +331,19 @@ export function calendarPaidDays({
     // day attended, unless they put in a full day's hours.
     const workedHalfOnly = halves.length > 0 && isFullPaidDayStatus(rec?.status)
       && !(Number(rec.total_hours) >= fullDayHours);
-    // No punch (or Absent) on a half-day leave date: the other half is
-    // marked present (HALF_LEAVE_PRESENT_FROM).
-    const markedHalf = !offDay && halves.length > 0 && halfLeaveMarkedPresent(leaves, date, rec);
-    if (rec?.status === 'Half Day' || workedHalfOnly || markedHalf) {
+    // Half-day leave, other half not worked (HALF_LEAVE_ONLY_FROM): not
+    // present at all; only the leave half is paid.
+    const leaveHalfOnly = !offDay && halves.length > 0 && halfLeaveNotWorked(leaves, date, rec);
+    if (leaveHalfOnly) {
+      halfLeaveDates.push(date);
+    } else if (rec?.status === 'Half Day' || workedHalfOnly) {
       presentDays += 0.5;
-      if (markedHalf) halfPresentDates.push(date);
-      presentDates.push({ date, days: 0.5, why: markedHalf ? 'Half Day (half-day leave approved)' : workedHalfOnly ? 'Half worked + half-day leave' : 'Half Day' });
+      presentDates.push({ date, days: 0.5, why: workedHalfOnly ? 'Half worked + half-day leave' : 'Half Day' });
     } else if (isFullPaidDayStatus(rec?.status) && rec.status !== 'Comp Off') {
       presentDays += 1;
       presentDates.push({ date, days: 1, why: offDay ? `${rec.status} (worked on ${offKind(date).toLowerCase()})` : rec.status });
     }
-    if (cameIn(rec) || markedHalf) everCameIn = true;
+    if (cameIn(rec) && !leaveHalfOnly) everCameIn = true;
     if (offDay) {
       if (sandwichUnpaid(date, rec, leave)) { unpaid(date, 1, `${offKind(date)} – sandwich rule`); sandwichDates.push(date); }
       // An off day charged as leave (sandwich, or inside a paid leave) stays paid.
@@ -341,8 +354,7 @@ export function calendarPaidDays({
 
     if (halves.length) {
       // Half-day leave: the worked half comes from the attendance row.
-      const worked = markedHalf ? 0.5
-        : !rec || rec.status === 'Leave' ? 0
+      const worked = leaveHalfOnly || !rec || rec.status === 'Leave' ? 0
         : rec.status === 'Half Day' || workedHalfOnly ? 0.5
         : isFullPaidDayStatus(rec.status) ? 1 : 0;
       unpaid(date, 1 - Math.min(1, worked + halfPaid), halfPaid > 0 ? 'Half-day leave, other half not worked' : 'Unpaid half-day leave');
@@ -385,7 +397,7 @@ export function calendarPaidDays({
     neverPresent,
     presentDates,
     unpaidDates,
-    halfPresentDates,
+    halfLeaveDates,
   };
 }
 

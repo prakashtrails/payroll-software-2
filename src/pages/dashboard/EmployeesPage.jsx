@@ -32,7 +32,7 @@ import { lookupEsslCode, refreshEsslFromMachine, splitMachineName } from '@/serv
 import { withSalaries, setEmployeeSalary, fetchEmployeeSalaryRevisions } from '@/services/employeeSalaryService';
 import SalaryMonthwise, { IncrementTable } from '@/components/payroll/SalaryMonthwise';
 import { fetchRetentionSettings, saveEmployeeRetention } from '@/services/payrollSettingsService';
-import { probationEndDate, fmtYmd, addMonths, retentionStatusToday, RANIWALA_RULES, raniwalaCtcIsGross, raniwalaPfMandatory, raniwalaStructure } from '@/lib/raniwalaPayroll';
+import { probationEndDate, fmtYmd, addMonths, retentionStatusToday, RANIWALA_RULES, raniwalaCtcIsGross, raniwalaCtcVsGross, raniwalaPfMandatory, raniwalaStructure } from '@/lib/raniwalaPayroll';
 import { listLeaveTypes, bulkAdjustLeave } from '@/services/leaveLedgerService';
 import { listL1Assignments, setEmployeeL1 } from '@/services/l1Service';
 import SalaryHistoryModal from '@/components/payroll/SalaryHistoryModal';
@@ -44,6 +44,18 @@ import RaniwalaSalaryChangeModal from '@/components/payroll/RaniwalaSalaryChange
 // 'YYYY-MM-01' of the current month, India time: the earliest a salary change
 // can apply from (Raniwala, 30 Nov 2026 — earlier months are never changed).
 const thisMonthStartIst = () => `${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7)}-01`;
+
+/**
+ * Raniwala, user 3 Dec 2026: gross above the CTC = the CTC is the in-hand, so
+ * the actual gross follows the CTC (the rest is Gross Adj); CTC at or above
+ * the gross = no actual gross. Applied as HR types the gross or the CTC; the
+ * actual gross can still be typed over afterwards.
+ */
+const withInHandFromCtc = (next) => {
+  const vs = raniwalaCtcVsGross(next.salary_ctc, next.ctc);
+  if (!vs) return next;
+  return { ...next, actual_gross: vs === 'below' ? String(next.salary_ctc) : '' };
+};
 
 const salaryField = (value, original) => {
   if (value !== '' && value != null) return parseFloat(value) || 0;
@@ -2183,7 +2195,10 @@ export default function EmployeesPage() {
             })} />
               {/* From a joining form this starts as the EXPECTED date, which can differ from the day they actually joined. */}
               {prefillJoining && <div className="form-hint" style={{ color: 'var(--warning)' }}>Filled from the joining form's expected joining date. Change it to the actual joining date if different.</div>}</div>
-            <div className="form-group"><label className="form-label">{isRaniwala ? 'Monthly Gross Salary (₹) *' : 'Monthly CTC (₹) *'}</label><input className="form-input" type="number" min="0" value={form.ctc} onChange={(e) => setForm({ ...form, ctc: e.target.value })} />{isRaniwala && <div className="form-hint">Basic, HRA, PF and ESIC are worked out from this{hrSupport ? '.' : ' — see Payroll → Salary Structure.'}</div>}</div>
+            <div className="form-group"><label className="form-label">{isRaniwala ? 'Monthly Gross Salary (₹) *' : 'Monthly CTC (₹) *'}</label><input className="form-input" type="number" min="0" value={form.ctc} onChange={(e) => {
+              const next = { ...form, ctc: e.target.value };
+              setForm(isRaniwala && salaryPrivate ? withInHandFromCtc(next) : next);
+            }} />{isRaniwala && <div className="form-hint">Basic, HRA, PF and ESIC are worked out from this{hrSupport ? '.' : ' — see Payroll → Salary Structure.'}</div>}</div>
           </div>
           {salaryPrivate && (
             <div className="form-row">
@@ -2192,7 +2207,10 @@ export default function EmployeesPage() {
                 <input
                   className="form-input" type="number" min="0" value={form.salary_ctc}
                   placeholder="Enter the CTC"
-                  onChange={(e) => setForm({ ...form, salary_ctc: e.target.value })}
+                  onChange={(e) => {
+                    const next = { ...form, salary_ctc: e.target.value };
+                    setForm(isRaniwala ? withInHandFromCtc(next) : next);
+                  }}
                 />
                 <div className="form-hint">Cost to company, as HR has it. Not worked out from the gross.</div>
                 {isRaniwala && raniwalaCtcIsGross(form.salary_ctc, form.ctc) && (
@@ -2210,7 +2228,7 @@ export default function EmployeesPage() {
                   {parseFloat(form.actual_gross) > 0 && parseFloat(form.actual_gross) < parseFloat(form.ctc)
                     ? `Gross Advance ₹${(parseFloat(form.ctc) - parseFloat(form.actual_gross)).toLocaleString('en-IN')} a month. `
                     : ''}
-                  PF / ESIC stay on the monthly gross; payroll deducts the difference as the Gross Advance. Seen only by HR and the employee.
+                  {isRaniwala ? 'Gross above CTC: the CTC is the in-hand, filled in here as you type. ' : ''}PF / ESIC stay on the monthly gross; payroll deducts the difference as the Gross Advance. Seen only by HR and the employee.
                 </div>
               </div>
             </div>

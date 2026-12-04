@@ -11,7 +11,7 @@ import {
 } from '@/services/attendanceService';
 import { listHolidays, getOutlet } from '@/services/tenantService';
 import { useMonthPaidDays, paidDaysBox } from '@/hooks/useMonthPaidDays';
-import { NAMED_LEAVES, UNPAID_LEAVE_LABEL, showsNamedLeave, showsSandwichAbsent } from '@/lib/paidDays';
+import { NAMED_LEAVES, UNPAID_LEAVE_LABEL, HALF_LEAVE_LABEL, showsNamedLeave, showsSandwichAbsent } from '@/lib/paidDays';
 import { todayStr, dateStr, fmtTime12, fmtDuration, monthLabel, isTenantWeeklyOff, holidayForEmployee, isBeforeJoining, regularizeMinDate, regularizeWindowLabel, earlyLateGraceNotice, earlyLateDayNote, comparePunches, fmtPunchTime12, isRaniwalaTenant } from '@/lib/helpers';
 import RegularizeExtensionNotice from '@/components/RegularizeExtensionNotice';
 import { useOnAttendanceChanged } from '@/lib/attendanceEvents';
@@ -237,9 +237,9 @@ export function AttendanceContent({ employee = null, readOnly = false, initialMo
     // Own Marriage / Misfortune Leave: named, never Absent (paid in full).
     // Unpaid Leave: named, red (not paid).
     else if (named) { cls = named === UNPAID_LEAVE_LABEL ? 'absent' : 'leave'; hoursStr = NAMED_LEAVES[named][0]; }
-    // Half-day leave approved, no punch / Absent: Half Day, the other half
-    // marked present (paidDays' HALF_LEAVE_PRESENT_FROM).
-    else if (monthPay.halfPresent.has(ds)) { cls = 'half-day'; hoursStr = 'Half Day'; }
+    // Half-day leave approved, other half not worked: Half Day Leave, paid
+    // half (paidDays' HALF_LEAVE_ONLY_FROM). Worked the other half = Present.
+    else if (monthPay.halfLeave.has(ds)) { cls = 'leave'; hoursStr = HALF_LEAVE_LABEL; }
     else if (worked)    { cls = rec.status?.toLowerCase().replace(/\s/g, '-') || 'present'; hoursStr = fmtDuration(rec.total_hours); }
     // A Half Day set by HR with no hours (e.g. Factory, 11 Nov 2026 Diwali)
     // reads "Half Day", even on a weekly off / holiday.
@@ -318,7 +318,8 @@ export function AttendanceContent({ employee = null, readOnly = false, initialMo
       if (monthPay.namedLeave[ds] === UNPAID_LEAVE_LABEL) summary.unpaidLeaves++; else summary.leaves++;
       continue;
     }
-    if (monthPay.halfPresent.has(ds)) { summary.halfDay++; summary.totalHours += rec?.total_hours || 0; continue; }
+    // Half Day Leave: half leave, half absent.
+    if (monthPay.halfLeave.has(ds)) { summary.leaves += 0.5; summary.absent += 0.5; continue; }
     if (!rec?.status) { if (date < today) summary.absent++; continue; }
     if (rec.status === 'Present')  summary.present++;
     else if (rec.status === 'Late')     { summary.late++; summary.present++; }
@@ -348,7 +349,7 @@ export function AttendanceContent({ employee = null, readOnly = false, initialMo
   const selectedOffAbsent = showsSandwichAbsent(monthPay.absent, selectedDate, selectedRec);
   const selectedNamed = !selectedOffAbsent && showsNamedLeave(monthPay.namedLeave[selectedDate], selectedRec) ? monthPay.namedLeave[selectedDate] : null;
   const selectedStatus = (selectedOffAbsent ? 'Absent' : selectedNamed ? 'Leave' : null)
-    || (monthPay.halfPresent.has(selectedDate) ? 'Half Day' : selectedRec?.status)
+    || (monthPay.halfLeave.has(selectedDate) ? 'Leave' : selectedRec?.status)
     || (monthPay.absent.has(selectedDate) ? 'Absent' : monthPay.leave.has(selectedDate) ? 'Leave'
       : holidayForEmployee(holidays.filter((h) => h.status === 'Approved'), selectedDate, profile, myOutlet) ? 'Holiday'
       : selectedDate && isTenantWeeklyOff(new Date(selectedDate + 'T00:00:00'), tenant, myOutlet, profile) ? 'Weekend'

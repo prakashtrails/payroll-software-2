@@ -66,6 +66,21 @@ export async function listSalaryAdditionsNamed(tenantId, componentName, month, y
 }
 
 /**
+ * A month's arrears: the pay items named "Arrear" or "<something> Arrear"
+ * (e.g. "Oct Increment Arrear", 3 Dec 2026), each its own payslip line.
+ */
+export async function listArrearsForMonth(tenantId, month, year) {
+  const { data, error } = await supabase
+    .from('salary_additions')
+    .select('id, profile_id, component_name, amount, category, status, reason, created_at')
+    .eq('tenant_id', tenantId)
+    .ilike('component_name', '%arrear')
+    .eq('effective_month', month)
+    .eq('effective_year', year);
+  return { data: data || [], error };
+}
+
+/**
  * Many pay items in one request — `items` = [{ profile_id, amount }], all with
  * the same name, category, month and reason. Approved, like a pay item HR adds
  * by hand, so the payroll run for that month folds them in.

@@ -1954,7 +1954,9 @@ export default function MasterReportPage() {
         division: cap(emp.division), department: cap(emp.department),
         manager: cap(managerById[emp.manager_id]), location: cap(emp.outlet_location),
         date, day: dayName(date),
-        status: status === 'Leave' ? (leaveLabel === 'Unpaid Leave' ? 'Took Unpaid Leave (not paid)' : leaveLabel ? `Took ${leaveLabel} (paid)` : 'Took Leave')
+        status: status === 'Leave' ? (leaveLabel === 'Unpaid Leave' ? 'Took Unpaid Leave (not paid)'
+          : leaveLabel === 'Half Day Leave' ? 'Took Half Day Leave, other half not worked (half day pay)'
+            : leaveLabel ? `Took ${leaveLabel} (paid)` : 'Took Leave')
           : leave ? 'Leave Applied (Pending)' : 'Absent',
         leaveType: leave ? leaveTypeOn(leave, date) : '',
         leaveFrom: leave?.start_date || '',

@@ -6,7 +6,7 @@ import { fetchMonthPaidDays, subscribePayrollMonthInputs } from '@/services/payr
 
 const EDGE_DAYS = 3; // same as Run Payroll's SANDWICH_EDGE_DAYS
 const EMPTY = {
-  absent: new Set(), leave: new Set(), halfPresent: new Set(), namedLeave: {}, paidDays: null, daysCounted: null, running: false, through: null,
+  absent: new Set(), leave: new Set(), halfLeave: new Set(), namedLeave: {}, paidDays: null, daysCounted: null, running: false, through: null,
   source: null, attendancePaidDays: null, lateDays: null, neverPresent: false, presentDays: null,
 };
 
@@ -75,6 +75,8 @@ export function paidDaysBox(monthPay, { showAttendance = false, forOther = false
  *   absences, or between leaves with no balance left), or all of them when
  *   the employee never came in (`neverPresent`).
  * - leave: weekly offs / holidays between two leaves, charged to the balance.
+ * - halfLeave: half-day leave dates they did not come in on (Half Day
+ *   Leave, paid half — paidDays HALF_LEAVE_ONLY_FROM). Raniwala.
  * - namedLeave: { [date]: label } — Own Marriage / Misfortune Leave (paid in
  *   full) and Unpaid Leave days, shown by name (paidDays NAMED_LEAVES). Raniwala.
  * Raniwala only (paidDays) / sandwich rule on (absent, leave); else empty.
@@ -138,7 +140,7 @@ export function useMonthPaidDays({ tenant, employee, outlet, year, month, reload
       // The last day counted: today once it is punched / an off day, else yesterday.
       const through = r.daysCounted > 0 ? `${monthKey}-${String(r.daysCounted).padStart(2, '0')}` : null;
       setState({
-        absent, leave, halfPresent: new Set(raniwala ? r.halfPresentDates || [] : []),
+        absent, leave, halfLeave: new Set(raniwala ? r.halfLeaveDates || [] : []),
         namedLeave: raniwala ? namedLeaveByDate(inp.leaves, `${monthKey}-01`, monthEnd, inp.unpaidLeaveTypes, inp.sandwichDays) : {},
         paidDays: raniwala ? paidDays : null, daysCounted, running, through,
         source: raniwala ? source : null, attendancePaidDays: raniwala ? attendancePaidDays : null,

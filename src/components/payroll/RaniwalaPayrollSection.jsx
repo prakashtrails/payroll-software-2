@@ -5,7 +5,7 @@ import { showToast } from '@/components/Toast';
 import { useOutletView } from '@/context/OutletViewContext';
 import { fmt, getInitials, getAvatarColor, monthLabel, todayStr, scopedToOutlet, fullName } from '@/lib/helpers';
 import {
-  RANIWALA_RULES, RANIWALA_LABELS, calcRaniwalaPay, raniwalaPfMandatory, probationEndDate, advanceEligibility,
+  RANIWALA_RULES, RANIWALA_LABELS, calcRaniwalaPay, raniwalaPfMandatory, raniwalaCtcVsGross, probationEndDate, advanceEligibility,
   raniwalaPfStatus, pfMonthKey, PF_STATUS_TEXT, raniwalaEsicStatus, ESIC_STATUS_TEXT, statutoryReasonText,
   advanceMonthKey, advanceSkipped, advanceLastMonth,
   raniwalaSlipDetails, parseBreakdown, fmtYmd, monthEndDate, isRaniwalaFactoryOutlet, factoryOtSeparate, raniwalaShownCtc,
@@ -232,12 +232,15 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
   // A UAN keeps PF on for good; HR can only switch a single month off.
   const uanOnFile = !!inputs.uan;
   const pfStatus = raniwalaPfStatus({ gross: inputs.gross, uan: uanOnFile, settings: calcSettings, year, month, ctc: inputs.ctc });
-  // CTC = Gross: no PF above the compulsory Basic (raniwalaCtcIsGross).
-  const pfCtcGross = pfStatus.reason === 'ctc-gross';
   const pfSheet = pfStatus.reason === 'sheet-on' || pfStatus.reason === 'sheet-off'
     || (pfStatus.reason === 'off-month' && (settings?.pf_switches || []).length > 0);
   // The sheet's decision takes the place of the compulsory rule.
   const pfMandatory = !pfSheet && raniwalaPfMandatory(inputs.gross);
+  // Above the compulsory Basic the CTC against the gross decides (user,
+  // 3 Dec 2026): CTC above = PF, CTC = gross = no PF, gross above CTC = no PF
+  // (the CTC is the in-hand, the rest Gross Adj). HR's tick only counts when
+  // no CTC is filled.
+  const ctcVs = !pfSheet && !pfMandatory ? raniwalaCtcVsGross(inputs.ctc, inputs.gross) : null;
   const esicStatus = raniwalaEsicStatus({ gross: inputs.gross, settings: calcSettings, year, month });
   const monthKey = pfMonthKey(year, month);
   const pfOffThisMonth = (form.pf_off_months || []).includes(monthKey);
@@ -419,14 +422,14 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
         </div>
       </Section>
 
-      <Section title="PF, ESIC and TDS" hint="PF and ESIC follow the salary rules. PF is compulsory for a Basic of ₹25,000 or less. Above that, PF stays on for anyone with a UAN — switch off a single month if needed — and for the rest HR's tick decides. ESIC is always on for a Basic of ₹21,000 or less.">
+      <Section title="PF, ESIC and TDS" hint="PF and ESIC follow the salary rules. PF is compulsory for a Basic of ₹25,000 or less. Above that the CTC decides: CTC above the gross = PF, CTC = gross or gross above CTC = no PF (gross above CTC: the CTC is the in-hand, the rest is Gross Adj). With no CTC filled, PF stays on for anyone with a UAN — switch off a single month if needed — and for the rest HR's tick decides. ESIC is always on for a Basic of ₹21,000 or less.">
         <div className="form-row">
           <div className="form-group">
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
               <input
                 type="checkbox"
-                checked={pfCtcGross ? false : pfSheet ? pfStatus.on || pfStatus.reason === 'off-month' : pfMandatory || uanOnFile || form.pf_applicable}
-                disabled={pfCtcGross || pfSheet || pfMandatory || uanOnFile}
+                checked={ctcVs ? ctcVs === 'above' : pfSheet ? pfStatus.on || pfStatus.reason === 'off-month' : pfMandatory || uanOnFile || form.pf_applicable}
+                disabled={!!ctcVs || pfSheet || pfMandatory || uanOnFile}
                 onChange={(e) => setForm({ ...form, pf_applicable: e.target.checked })}
               />
               <span>PF applies (every month)</span>
@@ -435,9 +438,17 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
               <div className="form-hint" style={{ fontWeight: 600 }}>
                 Set by HR — PF {statutoryReasonText(pfStatus, PF_STATUS_TEXT) || 'from a month on'}, carried on every month after. Change it from Employees → Change Salary (or a Master Report import).
               </div>
-            ) : pfCtcGross ? (
+            ) : ctcVs === 'same' ? (
               <div className="form-hint" style={{ fontWeight: 600 }}>
                 No PF: the monthly CTC is the same as the gross ({fmt(inputs.ctc)}), so there is no employer PF on top. Basic {fmt(pay.structure.basic)} is above {fmt(RANIWALA_RULES.pfBasicCeiling)}, so PF is not compulsory. To deduct PF, enter a CTC above the gross or set PF Yes from Employees → Change Salary.
+              </div>
+            ) : ctcVs === 'below' ? (
+              <div className="form-hint" style={{ fontWeight: 600 }}>
+                No PF: the gross {fmt(inputs.gross)} is above the monthly CTC {fmt(inputs.ctc)}, so the CTC is the in-hand and the rest is Gross Adj (Gross Advance). Basic {fmt(pay.structure.basic)} is above {fmt(RANIWALA_RULES.pfBasicCeiling)}, so PF is not compulsory. To deduct PF, set PF Yes from Employees → Change Salary.
+              </div>
+            ) : ctcVs === 'above' ? (
+              <div className="form-hint" style={{ fontWeight: 600 }}>
+                PF applies: the monthly CTC {fmt(inputs.ctc)} is above the gross {fmt(inputs.gross)}, so the employer PF is on top. To skip PF, switch off just this month below.
               </div>
             ) : pfMandatory ? (
               <div className="form-hint" style={{ fontWeight: 600 }}>

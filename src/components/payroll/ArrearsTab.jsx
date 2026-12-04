@@ -3,7 +3,7 @@ import StatCard from '@/components/StatCard';
 import { showToast } from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
 import { useOutletView } from '@/context/OutletViewContext';
-import { listSalaryAdditionsNamed, createSalaryAddition, deleteSalaryAddition } from '@/services/salaryAdditionsService';
+import { listArrearsForMonth, createSalaryAddition, deleteSalaryAddition } from '@/services/salaryAdditionsService';
 import { listPayrollEmployees } from '@/services/employeeService';
 import { fetchPayslipProfileIds } from '@/services/payrollService';
 import { fmt, fullName, monthLabel, scopedToOutlet, isRaniwalaNonPayrollLogin } from '@/lib/helpers';
@@ -52,7 +52,7 @@ export default function ArrearsTab() {
     try {
       const [empRes, addRes, slipRes] = await Promise.all([
         listPayrollEmployees(tenant.id, `${year}-${pad(month + 1)}-01`),
-        listSalaryAdditionsNamed(tenant.id, ARREAR, month + 1, year),
+        listArrearsForMonth(tenant.id, month + 1, year),
         fetchPayslipProfileIds(tenant.id, month, year),
       ]);
       if (empRes.error || addRes.error) showToast('Could not load: ' + (empRes.error || addRes.error).message, 'error');
@@ -121,6 +121,7 @@ export default function ArrearsTab() {
         NAME: fullName(e),
         DEPARTMENT: e.department || '',
         TYPE: r.category === 'deduction' ? 'Deduct' : 'Add',
+        ITEM: r.component_name || ARREAR,
         ARREAR: signed(r),
         REMARK: r.reason || '',
         STATUS: r.status === 'Paid' ? 'Paid' : 'Due',
@@ -217,7 +218,10 @@ export default function ArrearsTab() {
                         <div style={small}>{[e?.employee_id, e?.department].filter(Boolean).join(' · ')}</div>
                       </td>
                       <td>{deduct ? <span className="badge badge-danger">Deduct</span> : <span className="badge badge-success">Add</span>}</td>
-                      <td style={{ fontWeight: 700, color: deduct ? 'var(--danger)' : 'var(--success)' }}>{signedFmt(signed(r))}</td>
+                      <td>
+                        <div style={{ fontWeight: 700, color: deduct ? 'var(--danger)' : 'var(--success)' }}>{signedFmt(signed(r))}</div>
+                        {r.component_name && r.component_name !== ARREAR && <div style={small}>{r.component_name}</div>}
+                      </td>
                       <td style={{ whiteSpace: 'normal', maxWidth: 280 }}>{r.reason || <span style={small}>—</span>}</td>
                       <td>
                         {paid
