@@ -27,7 +27,7 @@ export const extractMeeting = ({ title, meeting_date, transcript }) =>
 /** Strips WebVTT/SRT cue numbers + timestamps so only "Speaker: text" lines remain. */
 export function cleanTranscript(raw) {
   return String(raw || '')
-    .replace(/^﻿/, '')
+    .replace(/^\uFEFF/, '')
     .replace(/^WEBVTT.*$/m, '')
     .split(/\r?\n/)
     .filter((line) => !/^\d+$/.test(line.trim()))

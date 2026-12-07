@@ -36,6 +36,7 @@ function SkillList({ title, items }) {
             <div>
               <strong>{m.label}</strong>
               {m.partial && <span className="badge badge-secondary" style={{ marginLeft: 6, fontSize: 10 }}>close match</span>}
+              {m.via === 'ai' && <span className="badge badge-info" style={{ marginLeft: 6, fontSize: 10 }} title="Not written in these words on the resume — the AI read it as this skill">read by AI</span>}
               {m.matched && m.hits > 1 && <span className="ats-muted"> · mentioned {m.hits}×</span>}
               {m.evidence && <div className="ats-evidence">“{m.evidence}”</div>}
               {!m.matched && <div className="ats-muted">Not found on the resume</div>}
@@ -47,8 +48,46 @@ function SkillList({ title, items }) {
   );
 }
 
+const VERDICT_COLOR = { strong: 'var(--success)', possible: 'var(--primary)', weak: 'var(--warning)', knocked_out: 'var(--danger)' };
+
+/**
+ * The same resume against the company's other roles (scored in the browser
+ * from the saved text). otherRoles: null = still working, [] = none set up.
+ */
+function OtherRoles({ otherRoles, onAddToRole, busy }) {
+  if (otherRoles === undefined) return null;
+  return (
+    <div className="ats-report-block">
+      <h4>Fit for other roles</h4>
+      {otherRoles === null ? <div className="ats-muted" style={{ fontSize: 12 }}>Checking…</div>
+        : !otherRoles.length ? <div className="ats-muted" style={{ fontSize: 12 }}>No other role has screening criteria yet.</div>
+          : (
+            <table className="ats-breakdown">
+              <tbody>
+                {otherRoles.map((o) => (
+                  <tr key={o.job_id}>
+                    <td>{o.title}{o.status && o.status !== 'Open' && <span className="ats-muted"> ({o.status})</span>}</td>
+                    <td style={{ width: 150 }}>
+                      <div className="ats-score-cell" style={{ minWidth: 0 }}>
+                        <span className="num" style={{ fontSize: 13 }}>{o.score ?? '—'}</span>
+                        <div className="ats-bar"><span style={{ width: `${o.score || 0}%`, background: VERDICT_COLOR[o.verdict] }} /></div>
+                      </div>
+                    </td>
+                    <td style={{ width: 120, textAlign: 'right' }}>
+                      {o.inRole ? <span className="ats-muted" style={{ fontSize: 11 }}>Already a candidate</span>
+                        : onAddToRole && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => onAddToRole(o.job_id)}>Add to role</button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+    </div>
+  );
+}
+
 /** Why a candidate scored what they did: every part of the score with the words from the resume behind it. */
-export default function AtsReportModal({ show, onClose, referral, screening, criteria, onOpenResume, onRescreen, onShortlist, onReject, onOpenPipeline, busy }) {
+export default function AtsReportModal({ show, onClose, referral, screening, criteria, onOpenResume, onRescreen, onShortlist, onReject, onOpenPipeline, busy, otherRoles, onAddToRole }) {
   const [text, setText] = useState(null);
   const [showText, setShowText] = useState(false);
 
@@ -139,6 +178,7 @@ export default function AtsReportModal({ show, onClose, referral, screening, cri
               {exp.source === 'stated' && <span className="ats-muted"> — as stated on the resume</span>}
               {exp.source === 'dates' && <span className="ats-muted"> — added up from job dates</span>}
               {exp.source === 'fresher' && <span className="ats-muted"> — fresher</span>}
+              {exp.source === 'ai' && <span className="ats-muted"> — read by AI (the resume rules found no total)</span>}
             </div>
             {exp.stated !== null && exp.from_dates !== null && exp.stated !== undefined && <div className="ats-muted" style={{ fontSize: 11 }}>Job dates add up to {exp.from_dates} yrs</div>}
             {exp.jobs?.length > 0 && (
@@ -150,6 +190,7 @@ export default function AtsReportModal({ show, onClose, referral, screening, cri
           <div className="ats-report-block">
             <h4>Education</h4>
             <div style={{ fontSize: 13 }}>{edu.level ? <strong>{edu.level}</strong> : <span className="ats-muted">Not found</span>}
+              {edu.source === 'ai' && <span className="ats-muted"> (read by AI)</span>}
               {criteria?.education && criteria.education !== 'Any' && edu.level && (
                 <span className="ats-muted"> — {EDUCATION_LEVELS.indexOf(edu.level) >= EDUCATION_LEVELS.indexOf(criteria.education) ? 'meets' : 'below'} {criteria.education}</span>
               )}
@@ -176,6 +217,45 @@ export default function AtsReportModal({ show, onClose, referral, screening, cri
           <ul className="ats-flags">{result.flags.map((f) => <li key={f}><i className="fas fa-triangle-exclamation" />{f}</li>)}</ul>
         </div>
       )}
+
+      {parsed.ai && (
+        <div className="ats-report-block ats-ai-block">
+          <h4><i className="fas fa-robot" style={{ marginRight: 6 }} />Read by AI</h4>
+          {parsed.ai.summary && <div style={{ fontSize: 13 }}>{parsed.ai.summary}</div>}
+          <div className="ats-muted" style={{ fontSize: 12, marginTop: 4 }}>
+            {[parsed.ai.current_title && `Current: ${parsed.ai.current_title}`,
+              parsed.ai.total_experience_years !== null && parsed.ai.total_experience_years !== undefined && `${parsed.ai.total_experience_years} yrs`,
+              parsed.ai.education_level, parsed.ai.locations?.join(', ')].filter(Boolean).join(' · ')}
+          </div>
+          {parsed.ai.skills?.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>{parsed.ai.skills.slice(0, 30).map((s) => <span key={s} className="ats-chip static">{s}</span>)}</div>
+          )}
+          <div className="ats-muted" style={{ fontSize: 11, marginTop: 6 }}>The score uses this only where the resume rules found nothing, and marks it “read by AI”.</div>
+        </div>
+      )}
+
+      {parsed.quality && (
+        <div className="ats-report-block">
+          <h4>Resume quality <span className="ats-muted" style={{ fontWeight: 400 }}>— not part of the score</span></h4>
+          <div className="ats-quality">
+            <div>
+              <div className="ats-muted" style={{ fontSize: 11 }}>Complete</div>
+              <strong>{parsed.quality.completeness}%</strong>
+              <div className="ats-muted" style={{ fontSize: 11 }}>{parsed.quality.missing?.length ? `Missing: ${parsed.quality.missing.join(', ')}` : 'Experience, education, skills and contact all there'}</div>
+            </div>
+            <div>
+              <div className="ats-muted" style={{ fontSize: 11 }}>Dates written one way</div>
+              <strong>{parsed.quality.date_consistency === null ? '—' : `${parsed.quality.date_consistency}%`}</strong>
+              <div className="ats-muted" style={{ fontSize: 11 }}>
+                {parsed.quality.date_consistency === null ? 'Too few month-year dates to tell'
+                  : Object.entries(parsed.quality.date_styles || {}).map(([k, n]) => `${k} ×${n}`).join(', ')}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <OtherRoles otherRoles={otherRoles} onAddToRole={onAddToRole} busy={busy} />
 
       {otherSkills.length > 0 && (
         <div className="ats-report-block">

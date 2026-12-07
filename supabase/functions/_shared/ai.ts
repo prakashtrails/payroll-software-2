@@ -1,4 +1,4 @@
-// Shared plumbing for the AI edge functions (ai-assistant, ai-meeting-extract, meeting-finish):
+// Shared plumbing for the AI edge functions (ai-assistant, ai-meeting-extract, meeting-finish, ats-ai-read):
 // caller auth, premium-feature check, daily cap + token accounting, and the
 // Anthropic client. Nothing here talks to Claude by itself.
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -17,6 +17,9 @@ export const AI_MODEL = "claude-opus-5-5";
 // Server-side refusal fallback: a declined request is re-run on Anthropic's
 // recommended fallback model inside the same call.
 export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+
+// ai_usage_daily.feature — "ats" needs 20261205_2_ats_ai_reading.sql.
+export type UsageFeature = "assistant" | "meetings" | "ats";
 
 export type Caller = {
   id: string;
@@ -39,7 +42,7 @@ export type AiContext = {
  * company/outlet and reserves one request against today's cap.
  * Returns a ready context or an error Response.
  */
-export async function openAiContext(req: Request, featureKey: "ai_assistant" | "ai_meetings" | "meeting_room", usageFeature: "assistant" | "meetings", dailyCap: number)
+export async function openAiContext(req: Request, featureKey: "ai_assistant" | "ai_meetings" | "meeting_room" | "ats_ai", usageFeature: UsageFeature, dailyCap: number)
   : Promise<AiContext | Response> {
   const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
   if (!apiKey) return json({ error: "AI is not configured yet. Ask your CrewCore administrator to add the AI key.", code: "not_configured" }, 503);
@@ -68,7 +71,7 @@ export async function openAiContext(req: Request, featureKey: "ai_assistant" | "
   return { admin, user, caller: caller as Caller, anthropic: new Anthropic({ apiKey, maxRetries: 2 }) };
 }
 
-export async function recordTokens(ctx: AiContext, usageFeature: "assistant" | "meetings", input: number, output: number) {
+export async function recordTokens(ctx: AiContext, usageFeature: UsageFeature, input: number, output: number) {
   await ctx.admin.rpc("ai_usage_add_tokens", { p_profile: ctx.caller.id, p_feature: usageFeature, p_in: input, p_out: output });
 }
 

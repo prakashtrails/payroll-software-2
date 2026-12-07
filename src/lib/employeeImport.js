@@ -234,12 +234,12 @@ const toDateStr = (val) => {
   if (!s) return '';
 
   // Already ISO-ish: YYYY-MM-DD or YYYY/MM/DD
-  let m = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  let m = s.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
   if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
 
   // Textual month, either order: "1 Feb 2026" / "01-February-2026" or "Feb 1, 2026"
-  m = s.match(/^(\d{1,2})[\s\-\/]+([A-Za-z]{3,9})[\s\-\/,]+(\d{2,4})$/)
-    || s.match(/^([A-Za-z]{3,9})[\s\-\/]+(\d{1,2}),?\s+(\d{2,4})$/);
+  m = s.match(/^(\d{1,2})[\s/-]+([A-Za-z]{3,9})[\s/,-]+(\d{2,4})$/)
+    || s.match(/^([A-Za-z]{3,9})[\s/-]+(\d{1,2}),?\s+(\d{2,4})$/);
   if (m) {
     const [, a, b, year] = m;
     const [day, monthName] = /^\d/.test(a) ? [a, b] : [b, a];
@@ -248,7 +248,7 @@ const toDateStr = (val) => {
   }
 
   // Numeric with separators — D/M/Y, D-M-Y, or D.M.Y, 2- or 4-digit year
-  m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+  m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
   if (m) {
     let [, day, month, year] = m;
     year = to4DigitYear(year);
@@ -372,7 +372,7 @@ const identifierToString = (raw) => {
  */
 export function mapRowToProfileData(data) {
   const d = Object.fromEntries(Object.entries(data).map(([k, v]) => {
-    const key = k.trim().toLowerCase().replace(/[\s\-]+/g, '_');
+    const key = k.trim().toLowerCase().replace(/[\s-]+/g, '_');
     // Convert Date objects to YYYY-MM-DD before stringifying to avoid
     // locale timezone strings like "GMT+0530" reaching Postgres.
     const val = v instanceof Date ? v.toISOString().slice(0, 10) : v;

@@ -3,6 +3,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useOutletView } from '@/context/OutletViewContext';
 import { listCompanyFeatureToggles, listFeatures, resolveFeatureState } from '@/services/featureService';
 import { isRaniwalaTenant } from '@/lib/helpers';
+import { FEATURE_BY_KEY } from '@/lib/featureRegistry';
 
 const FeatureContext = createContext({});
 
@@ -51,7 +52,9 @@ export function FeatureProvider({ children }) {
     // row (sidebar, routes, search, dashboards). The CrewCore app's
     // FeatureContext applies the same rule.
     if (featureKey === 'special_requests' && isRaniwalaTenant(tenant)) return false;
-    const defaultEnabled = defaultByKey.has(featureKey) ? defaultByKey.get(featureKey) : true;
+    // No DB row yet (its migration not applied): a feature the code registry
+    // marks premium still defaults to off, so it never appears early.
+    const defaultEnabled = defaultByKey.has(featureKey) ? defaultByKey.get(featureKey) : !FEATURE_BY_KEY.get(featureKey)?.is_premium;
     return resolveFeatureState(toggles, featureKey, effectiveOutletId, defaultEnabled);
   }, [tenant, toggles, effectiveOutletId, defaultByKey]);
 

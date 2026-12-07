@@ -621,7 +621,7 @@ function MemberCredentialsModal({ member, onClose }) {
   );
 }
 
-function MembersTab({ tenantId, members, loading, onChanged }) {
+function MembersTab({ members, loading, onChanged }) {
   const [editMember, setEditMember] = useState(null);
   const [credsMember, setCredsMember] = useState(null);
   const [searchInput, setSearchInput] = useState('');

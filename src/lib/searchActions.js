@@ -43,6 +43,8 @@ const ACTIONS = [
   { label: 'Request Headcount', icon: 'fa-user-plus', href: '/headcount-requests', roles: ['manager', 'admin', 'superadmin'], featureKey: 'headcount_requests' },
   { label: 'Schedule Interview', icon: 'fa-comments', href: '/interviews', roles: ['manager', 'admin', 'superadmin'], featureKey: 'interviews' },
   { label: 'Send Offer Letter', icon: 'fa-file-signature', href: '/offer-letters', roles: ['manager', 'admin', 'superadmin'], featureKey: 'offer_letters' },
+  { label: 'Issue Warning Letter / PIP', icon: 'fa-file-circle-exclamation', href: '/hr-letters', roles: ['admin', 'superadmin'], featureKey: 'hr_letters' },
+  { label: 'My Letters', icon: 'fa-envelope-open-text', href: '/my-letters', roles: ['employee', 'manager', 'hod', 'admin'], featureKey: 'hr_letters' },
   { label: 'Run Payroll', payroll: true, icon: 'fa-money-bill-wave', href: { manager: '/manager-payroll', admin: '/payroll', superadmin: '/payroll' }, roles: ['manager', 'admin', 'superadmin'], featureKey: 'run_payroll' },
   { label: 'Manage Advances & Loans', payroll: true, icon: 'fa-hand-holding-usd', href: { manager: '/manager-advances', admin: '/advances', superadmin: '/advances' }, roles: ['manager', 'admin', 'superadmin'], featureKey: 'advances_loans' },
 
@@ -64,6 +66,7 @@ const ACTIONS = [
   { label: 'Manage One-Off Pay Items', payroll: true, keywords: ['bonus', 'deduction'], icon: 'fa-coins', href: '/salary-additions', roles: ['admin', 'superadmin'], featureKey: 'salary_additions' },
   { label: 'Manage Income Tax Slabs', payroll: true, icon: 'fa-receipt', href: '/tax-slabs', roles: ['admin', 'superadmin'], featureKey: 'tax_slabs' },
   { label: 'Manage Approval Chains', settings: true, keywords: ['workflow'], icon: 'fa-route', href: '/approval-chains', roles: ['admin', 'superadmin'], featureKey: 'approval_chains' },
+  { label: 'Approval Workflows', settings: true, keywords: ['workflow', 'approval route', 'multi level approval', 'delegation', 'regularize approver'], icon: 'fa-sitemap', href: '/approval-workflows', roles: ['admin', 'superadmin'], featureKey: 'approval_workflows' },
   { label: 'Company Settings', settings: true, keywords: ['branding', 'geofence', 'holidays', 'invite code'], icon: 'fa-gears', href: '/settings', roles: ['admin', 'superadmin'] },
   { label: 'Manage Outlets', keywords: ['branches', 'locations'], icon: 'fa-store', href: '/outlets', roles: ['admin'], featureKey: 'outlets_multi_branch' },
 

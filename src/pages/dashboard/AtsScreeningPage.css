@@ -106,7 +106,32 @@
 .ats-upload-list li.skipped i, .ats-upload-list li.waiting i { color: var(--text-muted); }
 .ats-upload-file { word-break: break-all; }
 
+/* Background screening, one row per role */
+.ats-lanes { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.ats-lane {
+  display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--surface); font-size: 12px; color: var(--text-secondary);
+  cursor: pointer; text-align: left; width: 100%;
+}
+.ats-lane.current { border-color: var(--primary); cursor: default; }
+.ats-lane:not(.current):hover { background: var(--surface-hover); }
+.ats-lane .ats-lane-name { font-weight: 600; color: var(--text); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ats-lane .ats-bar { flex: 1 1 120px; max-width: 260px; margin-left: auto; }
+
+/* Upload: role picker */
+.ats-role-picks { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; }
+.ats-role-picks label { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: var(--radius-sm); font-size: 13px; cursor: pointer; }
+.ats-role-picks label.on { background: var(--primary-light); }
+.ats-role-picks label > span:first-of-type { flex: 1; }
+
+/* Report: resume quality + AI reading */
+.ats-quality { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.ats-quality > div { padding: 10px 12px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); }
+.ats-quality strong { font-size: 18px; }
+.ats-ai-block { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--primary-light); }
+
 @media (max-width: 640px) {
+  .ats-lane .ats-bar { display: none; }
   .ats-toolbar .form-select { min-width: 0; }
   .ats-toolbar .btn { flex: 1 1 auto; }
 }

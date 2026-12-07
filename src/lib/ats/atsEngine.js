@@ -10,27 +10,39 @@
 //                                    one job's screening criteria
 //   suggestCriteriaFromJob(job)    → starting criteria read from the job
 //                                    posting's description / requirements
+//   suggestCriteriaFromText(t, ti) → the same from a pasted job description
+//   scoreAgainstJobs(text, jobs)   → one resume against several roles at
+//                                    once (best-fit role first)
+//   applyAiReading(parsed, ai)     → folds an optional AI reading of the
+//                                    resume (ats_ai, off by default) into
+//                                    what the rules found; never replaces it
+//
+// Version 2 adds, after Resume-Matcher's deterministic ATS checks: a job
+// title match in the score, and resume completeness / date consistency in
+// the report (never in the score — formatting is not a skill).
 //
 // Bump ATS_ENGINE_VERSION whenever a change here would move scores, so
 // saved screenings are re-scored the next time HR opens the job.
 
 import { SKILL_LIBRARY } from './skillLibrary.js';
 
-export const ATS_ENGINE_VERSION = 1;
+export const ATS_ENGINE_VERSION = 2;
 
 export const EDUCATION_LEVELS = ['Any', '10th', '12th', 'Diploma / ITI', 'Graduate', 'Post Graduate', 'Doctorate'];
 const EDU_RANK = Object.fromEntries(EDUCATION_LEVELS.map((l, i) => [l, i]));
 
-export const DEFAULT_WEIGHTS = { must: 45, nice: 15, experience: 25, education: 10, location: 5 };
+export const DEFAULT_WEIGHTS = { must: 45, nice: 15, experience: 25, education: 10, location: 5, title: 10 };
 export const WEIGHT_LABELS = {
   must: 'Must-have skills',
   nice: 'Good-to-have skills',
   experience: 'Experience',
   education: 'Education',
   location: 'Location',
+  title: 'Job title',
 };
 
 export const DEFAULT_CRITERIA = Object.freeze({
+  role_title: '',
   must_have: [],
   nice_to_have: [],
   min_experience: null,
@@ -81,6 +93,7 @@ export function normalizeCriteria(raw) {
   if (min !== null && max !== null && max < min) [min, max] = [max, min];
   const shortlist = num(c.shortlist_score);
   return {
+    role_title: String(c.role_title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120),
     must_have: uniqTerms(c.must_have),
     nice_to_have: uniqTerms(c.nice_to_have),
     min_experience: min,
@@ -533,6 +546,55 @@ export function guessName(text) {
 
 const MIN_READABLE_LETTERS = 80;
 
+// ── Resume quality (report only, never in the score) ────────────────────
+// After Resume-Matcher's section_completeness / date_consistency checks.
+
+const DATE_STYLES = [
+  ['Month YYYY', new RegExp(`(?<![a-z])${MON}\\.?[\\s,]+(?:19|20)\\d{2}(?!\\d)`, 'g')],
+  ["Mon 'YY", new RegExp(`(?<![a-z])${MON}\\.?\\s*['\\-]\\s*\\d{2}(?!\\d)`, 'g')],
+  ['MM/YYYY', /(?<![\d/.-])(?:0?[1-9]|1[0-2])[/.-](?:19|20)\d{2}(?![\d/.-])/g],
+  ['DD/MM/YYYY', /(?<![\d/.-])\d{1,2}[/.-]\d{1,2}[/.-](?:19|20)\d{2}(?![\d/.-])/g],
+  ['YYYY-MM', /(?<![\d/.-])(?:19|20)\d{2}-(?:0[1-9]|1[0-2])(?!\d)/g],
+];
+
+/**
+ * How complete and tidy the resume is: the usual parts present, and dates
+ * written one way. Bare years ("2019") are left out — schools and colleges
+ * are listed that way on almost every resume.
+ */
+export function resumeQuality(text, { sections = [], contacts = { emails: [], phones: [] }, fresher = false, hasJobs = false } = {}) {
+  const lower = String(text || '').toLowerCase();
+  const parts = [
+    ['Work experience', sections.includes('experience') || hasJobs || fresher],
+    ['Education', sections.includes('education')],
+    ['Skills', sections.includes('skills')],
+    ['Contact details', contacts.emails.length > 0 || contacts.phones.length > 0],
+  ];
+  const missing = parts.filter(([, ok]) => !ok).map(([label]) => label);
+  const completeness = Math.round(((parts.length - missing.length) / parts.length) * 100);
+
+  const counts = {};
+  const taken = [];
+  for (const [style, re] of DATE_STYLES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(lower)) !== null) {
+      const from = m.index;
+      const to = m.index + m[0].length;
+      if (taken.some(([a, b]) => from < b && to > a)) continue; // "12/04/2021" is not also "04/2021"
+      taken.push([from, to]);
+      counts[style] = (counts[style] || 0) + 1;
+    }
+  }
+  const total = Object.values(counts).reduce((t, n) => t + n, 0);
+  const dominant = Math.max(0, ...Object.values(counts));
+  const dateConsistency = total >= 2 ? Math.round((dominant / total) * 100) : null;
+  const notes = [];
+  if (missing.length) notes.push(`No ${missing.join(', ').toLowerCase()} section found.`);
+  if (dateConsistency !== null && dateConsistency < 100) notes.push(`Dates are written in ${Object.keys(counts).length} different styles (${Object.entries(counts).map(([k, n]) => `${k} ×${n}`).join(', ')}).`);
+  return { completeness, missing, date_consistency: dateConsistency, date_styles: counts, notes };
+}
+
 const nowParts = (now) => {
   const d = now instanceof Date ? now : new Date();
   return { y: d.getFullYear(), m: d.getMonth() + 1 };
@@ -573,6 +635,7 @@ export function analyzeResume(rawText, { now } = {}) {
   const education = readable ? detectEducation(text, lower) : { level: null, found: [], pursuing: false };
   if (education.pursuing) flags.push('Mentions a course still being pursued — check if the degree is complete.');
 
+  const sectionKeys = [...new Set(sections.map((s) => s.key))].filter((k) => k !== 'top');
   return {
     engine_version: ATS_ENGINE_VERSION,
     readable,
@@ -582,9 +645,72 @@ export function analyzeResume(rawText, { now } = {}) {
     experience: { years, source, stated, from_dates: fromDates, fresher, ...history },
     education,
     skills_found: readable ? findLibrarySkills(lower) : [],
-    sections: [...new Set(sections.map((s) => s.key))].filter((k) => k !== 'top'),
+    sections: sectionKeys,
+    quality: readable ? resumeQuality(text, { sections: sectionKeys, contacts, fresher, hasJobs: history.jobs.length > 0 }) : null,
     flags,
   };
+}
+
+// ── Optional AI reading (ats_ai) ────────────────────────────────────────
+
+const AI_EDU_LEVELS = new Set(EDUCATION_LEVELS.filter((l) => l !== 'Any'));
+const aiList = (v, n = 60, len = 80) => (Array.isArray(v) ? v : [])
+  .map((x) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, len)).filter(Boolean).slice(0, n);
+
+/** Keeps only well-formed fields of what the AI returned (it is saved and shown as-is). */
+export function sanitizeAiReading(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const years = Number(raw.total_experience_years);
+  return {
+    name: String(raw.name || '').trim().slice(0, 100),
+    email: String(raw.email || '').trim().toLowerCase().slice(0, 254),
+    phone: String(raw.phone || '').replace(/\D/g, '').slice(-10),
+    current_title: String(raw.current_title || '').trim().slice(0, 120),
+    job_titles: aiList(raw.job_titles, 15, 120),
+    total_experience_years: Number.isFinite(years) && years >= 0 && years <= 50 ? round1(years) : null,
+    education_level: AI_EDU_LEVELS.has(raw.education_level) ? raw.education_level : null,
+    degrees: aiList(raw.degrees, 10, 120),
+    skills: aiList(raw.skills),
+    locations: aiList(raw.locations, 10),
+    summary: String(raw.summary || '').trim().slice(0, 600),
+  };
+}
+
+/**
+ * Folds an AI reading into what the rules found. The rules' answer always
+ * wins where they have one; the AI only fills what they could not read
+ * (experience written as prose, an unusual degree name), and its skills
+ * count for a must-have only when the resume text itself has no match —
+ * the report marks those "read by AI".
+ */
+export function applyAiReading(parsed, rawAi) {
+  const ai = sanitizeAiReading(rawAi);
+  if (!parsed || !ai) return parsed;
+  const out = {
+    ...parsed,
+    ai,
+    contacts: { ...parsed.contacts },
+    experience: { ...parsed.experience },
+    education: { ...parsed.education },
+    flags: [...(parsed.flags || [])],
+  };
+  if (!out.name && ai.name) out.name = ai.name;
+  if (!out.contacts.emails?.length && ai.email) out.contacts.emails = [ai.email];
+  if (!out.contacts.phones?.length && ai.phone) out.contacts.phones = [ai.phone];
+  const ruleYears = out.experience.years;
+  if ((ruleYears === null || ruleYears === undefined) && ai.total_experience_years !== null) {
+    out.experience.years = ai.total_experience_years;
+    out.experience.source = 'ai';
+  } else if (ruleYears !== null && ruleYears !== undefined && ai.total_experience_years !== null
+    && Math.abs(ruleYears - ai.total_experience_years) > 2) {
+    out.flags.push(`AI reads about ${ai.total_experience_years} yrs of experience; the resume rules read ${ruleYears} yrs — check by hand.`);
+  }
+  if (!out.education.level && ai.education_level) {
+    out.education.level = ai.education_level;
+    out.education.found = ai.degrees.length ? ai.degrees : [ai.education_level];
+    out.education.source = 'ai';
+  }
+  return out;
 }
 
 // ── Scoring ─────────────────────────────────────────────────────────────
@@ -600,6 +726,52 @@ function experienceRatio(years, min, max) {
   }
   const range = min !== null && max !== null ? `${min}–${max} yrs` : min !== null ? `${min}+ yrs` : `up to ${max} yrs`;
   return { ratio: 1, detail: `${years} yrs — fits ${range}` };
+}
+
+const TITLE_STOP = new Set(['and', 'the', 'for', 'with', 'of', 'in', 'a', 'an', 'to', 'at', 'cum', 'senior', 'sr', 'junior', 'jr', 'trainee', 'head', 'lead', 'chief', 'assistant', 'associate', 'deputy']);
+
+/**
+ * Does the resume present the candidate as this role? After Resume-Matcher's
+ * title_match: the title in the headline (top of the resume, or the AI's
+ * current title) = full marks, anywhere else = 75%, otherwise up to 50% from
+ * the title's words found in the resume.
+ */
+export function titleMatch(text, title, { sections = [], ai = null } = {}) {
+  const t = String(title || '').trim();
+  if (!t) return null;
+  const lower = text.toLowerCase();
+  const re = new RegExp(`(?<![a-z0-9])${aliasSource(t)}(?![a-z0-9])`);
+  // The headline is what sits above the first section heading (name, title, contacts);
+  // a resume that opens with a heading gets its first three lines.
+  const top = sections.find((s) => s.key === 'top' && s.start === 0);
+  const headEnd = top ? Math.min(top.end, 600) : text.split('\n').slice(0, 3).join('\n').length;
+  const head = lower.slice(0, headEnd);
+  const aiTitles = ai ? [ai.current_title, ...(ai.job_titles || [])].filter(Boolean).join('\n').toLowerCase() : '';
+  if (re.test(head) || (ai?.current_title && re.test(ai.current_title.toLowerCase()))) {
+    return { ratio: 1, detail: `"${t}" in the resume headline` };
+  }
+  const at = lower.search(re);
+  if (at >= 0) return { ratio: 0.75, detail: `"${t}" mentioned in the resume`, evidence: snippetAt(text, at, t.length) };
+  if (aiTitles && re.test(aiTitles)) return { ratio: 0.75, detail: `"${t}" among the job titles the AI read` };
+  const words = t.toLowerCase().split(/[^a-z0-9+#]+/).filter((w) => w.length >= 3 && !TITLE_STOP.has(w));
+  if (!words.length) return { ratio: 0, detail: `"${t}" not found on the resume` };
+  const hay = `${lower}\n${aiTitles}`;
+  const hit = words.filter((w) => new RegExp(`(?<![a-z0-9])${stemSource(w)}`).test(hay));
+  if (!hit.length) return { ratio: 0, detail: `"${t}" not found on the resume` };
+  return { ratio: Math.round((0.5 * hit.length / words.length) * 100) / 100, detail: `Close: ${hit.join(', ')} found, not the exact title` };
+}
+
+/** A must-have the text never names, but the AI listed among the resume's skills. */
+function aiSkillMatch(ai, term, current) {
+  if (current.matched || !ai?.skills?.length) return current;
+  const t = resolveTerm(term);
+  for (const skill of ai.skills) {
+    const s = skill.toLowerCase();
+    if (t.re) t.re.lastIndex = 0;
+    if (t.exactRe) t.exactRe.lastIndex = 0;
+    if ((t.re && t.re.test(s)) || (t.exactRe && t.exactRe.test(skill))) return { ...current, matched: true, partial: false, hits: 1, via: 'ai', evidence: `AI read the skill "${skill}"` };
+  }
+  return current;
 }
 
 function locationMatch(lower, locations) {
@@ -629,8 +801,9 @@ export function scoreResume(rawText, rawCriteria, { parsed: given, now } = {}) {
   if (!parsed.readable) return { ...base, verdict: 'unreadable' };
   if (!hasCriteria(criteria)) return { ...base, verdict: 'no_criteria' };
 
-  const must = criteria.must_have.map((t) => matchTerm(text, lower, t));
-  const nice = criteria.nice_to_have.map((t) => matchTerm(text, lower, t));
+  const ai = parsed.ai || null;
+  const must = criteria.must_have.map((t) => aiSkillMatch(ai, t, matchTerm(text, lower, t)));
+  const nice = criteria.nice_to_have.map((t) => aiSkillMatch(ai, t, matchTerm(text, lower, t)));
   const w = criteria.weights;
   const components = [];
   const add = (key, ratio, detail) => components.push({ key, label: WEIGHT_LABELS[key], weight: w[key], ratio: Math.max(0, Math.min(1, ratio)), detail });
@@ -663,6 +836,11 @@ export function scoreResume(rawText, rawCriteria, { parsed: given, now } = {}) {
     location = locationMatch(lower, criteria.locations);
     add('location', location.ratio, location.detail);
   }
+  let title = null;
+  if (criteria.role_title && w.title > 0) {
+    title = titleMatch(text, criteria.role_title, { sections: splitSections(text), ai });
+    add('title', title.ratio, title.detail);
+  }
 
   const totalWeight = components.reduce((t, c) => t + c.weight, 0);
   for (const c of components) c.points = totalWeight > 0 ? Math.round((c.weight * c.ratio / totalWeight) * 1000) / 10 : 0;
@@ -689,7 +867,22 @@ export function scoreResume(rawText, rawCriteria, { parsed: given, now } = {}) {
   else if (score >= Math.max(0, criteria.shortlist_score - 20)) verdict = 'possible';
   else verdict = 'weak';
 
-  return { ...base, score, verdict, must, nice, components, knockouts, flags, location };
+  return { ...base, score, verdict, must, nice, components, knockouts, flags, location, title };
+}
+
+/**
+ * One resume against several roles at once: [{ job_id, title, score,
+ * verdict }], best fit first. Roles without criteria are left out.
+ */
+export function scoreAgainstJobs(rawText, jobs, { parsed: given, now } = {}) {
+  const parsed = given || analyzeResume(rawText, { now });
+  return (jobs || [])
+    .filter((j) => j && hasCriteria(j.criteria))
+    .map((j) => {
+      const r = scoreResume(rawText, j.criteria, { parsed, now });
+      return { job_id: j.id, title: j.title || '', score: r.score, verdict: r.verdict };
+    })
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 }
 
 // ── Criteria from the job posting ───────────────────────────────────────
@@ -716,23 +909,36 @@ export function parseExperienceRequirement(s) {
  * own fields. HR reviews and saves — nothing is applied silently.
  */
 export function suggestCriteriaFromJob(job) {
-  const req = cleanText(job?.requirements || '');
-  const rest = cleanText([job?.title, job?.description, job?.responsibilities].filter(Boolean).join('\n'));
+  // No separate requirements field (a pasted JD): take the requirement lines out of the description.
+  let reqRaw = job?.requirements || '';
+  let descRaw = job?.description || '';
+  if (!reqRaw.trim() && descRaw.trim()) {
+    const split = splitJobDescription(descRaw);
+    reqRaw = split.requirements;
+    descRaw = split.rest;
+  }
+  const req = cleanText(reqRaw);
+  const rest = cleanText([job?.title, descRaw, job?.responsibilities].filter(Boolean).join('\n'));
   const reqLower = req.toLowerCase();
   const restLower = rest.toLowerCase();
   const fromReq = req ? findLibrarySkills(reqLower) : [];
   const fromRest = findLibrarySkills(restLower).filter((s) => !fromReq.includes(s));
-  // Without a separate requirements field, the strongest description skills become the must-haves.
+  // Without any requirement lines, the strongest description skills become the must-haves.
   const must = fromReq.length ? fromReq : fromRest.slice(0, 5);
   const nice = fromReq.length ? fromRest : fromRest.slice(5);
-  const exp = parseExperienceRequirement(job?.experience_required);
+  const allLines = cleanText(`${job?.requirements || ''}\n${job?.description || ''}`).split('\n');
+  const expText = job?.experience_required
+    || allLines.find((l) => JD_EXP_LINE.test(l) && /\d|fresher/i.test(l) && !JD_NOT_EXP.test(l)) || '';
+  const exp = parseExperienceRequirement(expText);
   const eduText = `${req}\n${rest}`;
   const edu = detectEducation(eduText, eduText.toLowerCase(), { lowest: true });
-  const locations = String(job?.location || '')
+  const locText = job?.location || (allLines.find((l) => JD_LOC_LINE.test(l)) || '').replace(JD_LOC_LINE, '');
+  const locations = String(locText)
     .split(/[,/|;]| and /i)
     .map((s) => s.trim())
-    .filter((s) => s && !/remote|anywhere|pan india|multiple/i.test(s));
+    .filter((s) => s && s.length <= 40 && !/remote|anywhere|pan india|multiple/i.test(s));
   return normalizeCriteria({
+    role_title: job?.title || '',
     must_have: must.slice(0, 10),
     nice_to_have: nice.slice(0, 10),
     min_experience: exp.min,
@@ -740,4 +946,41 @@ export function suggestCriteriaFromJob(job) {
     education: edu.level || 'Any',
     locations,
   });
+}
+
+// ── Criteria from a pasted job description ──────────────────────────────
+
+const JD_REQ_HEAD = /^[•\-*#>\s]*(?:requirements?|required skills?|skills required|key skills|must[\s-]have|qualifications?|eligibility|desired (?:profile|candidate|skills)|candidate profile|what (?:we're|we are|you'll need|you need)|who (?:you are|we're looking for)|you (?:have|bring|should have)|skills? ?(?:&|and) ?experience|preferred skills?)\b.{0,40}$/i;
+const JD_OTHER_HEAD = /^[•\-*#>\s]*(?:responsibilit(?:y|ies)|key responsibilit|roles? (?:&|and) responsibilit|job (?:description|summary|role)|what you(?:'ll| will) do|about the (?:role|job))\b.{0,40}$/i;
+// Benefits, pay and the company blurb say nothing about the candidate: "PF, ESIC" there is a perk, not a skill.
+const JD_SKIP_HEAD = /^[•\-*#>\s]*(?:benefits?|perks|why join|compensation|salary|ctc|how to apply|about (?:us|the company|company)|company (?:profile|overview))\b.{0,40}$/i;
+
+/** The requirement lines of a pasted job description vs. everything else. */
+export function splitJobDescription(raw) {
+  const lines = cleanText(raw).split('\n');
+  const req = [];
+  const rest = [];
+  let mode = 'rest';
+  for (const line of lines) {
+    const head = line.replace(/[:\-–\s]+$/, '').trim();
+    if (head.length <= 60 && JD_REQ_HEAD.test(head)) { mode = 'req'; continue; }
+    if (head.length <= 60 && JD_SKIP_HEAD.test(head)) { mode = 'skip'; continue; }
+    if (head.length <= 60 && JD_OTHER_HEAD.test(head)) { mode = 'rest'; rest.push(line); continue; }
+    if (mode === 'req') req.push(line);
+    else if (mode === 'rest') rest.push(line);
+  }
+  return { requirements: req.join('\n'), rest: rest.join('\n') };
+}
+
+const JD_EXP_LINE = /\b(?:experience|exp\.?|fresher)\b/i;
+const JD_NOT_EXP = /\b(?:am|pm)\b|salary|ctc|lpa|\bdays?\b/i;
+const JD_LOC_LINE = /^\W*(?:job |work )?location\s*[:\-–]\s*/i;
+
+/**
+ * Starting criteria from a job description HR pastes in (a Naukri ad, a
+ * WhatsApp message, the client's JD): requirement lines give the
+ * must-haves, the experience and location lines their own fields.
+ */
+export function suggestCriteriaFromText(raw, title = '') {
+  return suggestCriteriaFromJob({ title: title || '', description: String(raw || '') });
 }

@@ -237,7 +237,7 @@ export const HELP_TOPICS = [
   {
     id: 'ats-screening', category: 'For managers', roles: MANAGERS, featureKey: 'ats_screening',
     q: 'How do I shortlist candidates from a pile of resumes?',
-    a: 'Open Recruitment → Resume Screening and pick the job. Set its Screening Criteria (must-have skills, experience, education, location) — "Fill from job description" gives you a start. Every candidate\'s resume is read and scored out of 100, best match first; open Report to see which skills were found and why. Tick the ones you want and press Shortlist, or Reject with a reason. Upload Resumes adds many CVs at once (a job-portal download, for example) and screens them straight away. Scanned resumes show "Can\'t read" — check those by hand.',
+    a: 'Open Recruitment → Resume Screening and pick the job (HR can also press New role and paste the job description). Set its Screening Criteria (job title, must-have skills, experience, education, location) — "From the job posting" or "Paste a job description" fills them in for you. Every candidate\'s resume is read and scored out of 100, best match first; open Report to see which skills were found and why, how complete the resume is, and how the candidate scores for your other roles. Tick the ones you want and press Shortlist, or Reject with a reason. Add Candidate adds one person: choose the role, type the name, attach the resume, and the score against that role shows straight away (email and phone are read from the resume if left blank). Upload Resumes adds many CVs at once (a job-portal download, for example) to one role or several, and screens them in the background — you can switch roles or start another upload while it runs. Scanned resumes show "Can\'t read" — check those by hand.',
     link: '/resume-screening',
   },
   {
@@ -295,6 +295,12 @@ export const HELP_TOPICS = [
     q: 'How do I change who approves requests?',
     a: 'Approvals follow each employee\'s reporting manager (set on their employee profile). For multi-step approval, configure Settings → Approval Chains. The org chart is under Org Structure.',
     link: '/approval-chains',
+  },
+  {
+    id: 'approval-workflows', category: 'For HR / admin', roles: ['admin'], featureKey: 'approval_workflows',
+    q: 'How do I make regularize requests go through several approvers?',
+    a: '1. Open Settings → Approval Workflows.\n2. Add the steps in order, e.g. Employee\'s manager → Department head → HR. Add a condition to a step to use it only sometimes (e.g. only when the day is more than 3 days back).\n3. Pick an employee under "Test the route" to see who would approve.\n4. Publish. Every new pending regularize request then follows the route; approvers act one step at a time on the Regularize page, and the employee sees the route on their request.\n\nA step with no one to approve is skipped (HR steps in if no step has anyone). HR can decide at any step if the override box is ticked. Use Delegations on the same page when an approver is away. Requests auto-approved by the monthly quota skip the route.',
+    link: '/approval-workflows',
   },
   {
     id: 'task-channels', category: 'For HR / admin', roles: ['admin'], featureKey: 'tasks',

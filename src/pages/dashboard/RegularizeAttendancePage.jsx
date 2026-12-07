@@ -15,6 +15,8 @@ import { listActiveEmployees } from '@/services/employeeService';
 import { fmt, getInitials, getAvatarColor, todayStr, fullName, scopedToOutlet, matchesSearch, isRaniwalaTenant, isViewOnlyReviewer } from '@/lib/helpers';
 import { exportRequestSheet, fmtExportDateTime, approverRoleLabel } from '@/lib/requestExport';
 import RegularizeHoursSummary from '@/components/RegularizeHoursSummary';
+import ApprovalTimeline from '@/components/ApprovalTimeline';
+import { canActOnWorkflow, workflowProgressLabel, waitingFor } from '@/lib/workflow';
 import { fetchPilotProfileIds, fetchShiftsForRequests, requestMinutes, fmtMins, checkRegularizeTimes, splitRegularizeReason } from '@/lib/regularizeHours';
 
 export default function RegularizeAttendancePage() {
@@ -54,6 +56,16 @@ export default function RegularizeAttendancePage() {
   const isManager = profile?.role === 'manager';
   // Management sees every request but never decides one (HR does).
   const viewOnly = isViewOnlyReviewer(profile);
+
+  // May the signed-in user approve / reject this request now? In an approval
+  // workflow only the current step's approvers (or HR, as an override) can;
+  // otherwise the usual role / tier rule.
+  const canActOn = (req) => {
+    if (viewOnly) return false;
+    if (req.workflow?.status === 'pending') return canActOnWorkflow(req.workflow);
+    return req.status === 'Pending' && (!isManager || req.required_approver_role === 'manager');
+  };
+  const [routeReq, setRouteReq] = useState(null); // request whose approval route is open
 
   // Shift-hours rule: every Raniwala request (and the pilot test account
   // elsewhere) shows its total against that employee's shift on that date.
@@ -100,9 +112,11 @@ export default function RegularizeAttendancePage() {
   const handleApprove = async (req) => {
     setActing(req.id);
     try {
-      const { error } = await approveRegularizeRequest(req, profile.id, profile.role);
+      const { error, workflowStatus } = await approveRegularizeRequest(req, profile.id, profile.role);
       if (error) throw error;
-      showToast('Request approved and attendance updated', 'success');
+      showToast(workflowStatus === 'pending'
+        ? 'Approved - sent on to the next approver'
+        : 'Request approved and attendance updated', 'success');
       fetchRequests();
     } catch (err) {
       showToast('Approve failed: ' + err.message, 'error');
@@ -114,7 +128,7 @@ export default function RegularizeAttendancePage() {
   const handleReject = async (req) => {
     setActing(req.id);
     try {
-      const { error } = await rejectRegularizeRequest(req.id, profile.id);
+      const { error } = await rejectRegularizeRequest(req.id, profile.id, req.workflow);
       if (error) throw error;
       showToast('Request rejected', 'info');
       fetchRequests();
@@ -190,11 +204,11 @@ export default function RegularizeAttendancePage() {
     rows: filtered,
     loading,
     // Same gate as the per-row buttons below.
-    canAct: (req) => !viewOnly && req.status === 'Pending' && (!isManager || req.required_approver_role === 'manager'),
+    canAct: canActOn,
     onDone: fetchRequests,
     decide: (req, approve) => (approve
       ? approveRegularizeRequest(req, profile.id, profile.role)
-      : rejectRegularizeRequest(req.id, profile.id)),
+      : rejectRegularizeRequest(req.id, profile.id, req.workflow)),
   });
 
   const fmtTime12 = (t) => {
@@ -421,6 +435,14 @@ export default function RegularizeAttendancePage() {
                         }`}>
                           {req.status}
                         </span>
+                        {req.workflow && (
+                          <div style={{ fontSize: 11, marginTop: 4, color: 'var(--text-secondary)' }}>
+                            {workflowProgressLabel(req.workflow) && <div>{workflowProgressLabel(req.workflow)}</div>}
+                            <button type="button" className="btn-link" style={{ fontSize: 11, padding: 0, background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }} onClick={() => setRouteReq(req)}>
+                              <i className="fas fa-route" style={{ marginRight: 4 }} />Route
+                            </button>
+                          </div>
+                        )}
                       </td>
 
                       {/* Reviewed by — name + role tag */}
@@ -444,7 +466,7 @@ export default function RegularizeAttendancePage() {
 
                       {/* Actions */}
                       <td style={{ whiteSpace: 'nowrap' }}>
-                        {!viewOnly && req.status === 'Pending' && (!isManager || req.required_approver_role === 'manager') && (
+                        {req.status === 'Pending' && canActOn(req) && (
                           <div style={{ display: 'flex', gap: 4, flexWrap: 'nowrap' }}>
                             <button
                               className="btn btn-sm btn-success"
@@ -476,9 +498,11 @@ export default function RegularizeAttendancePage() {
                             )}
                           </div>
                         )}
-                        {req.status === 'Pending' && (viewOnly || (isManager && req.required_approver_role !== 'manager')) && (
+                        {req.status === 'Pending' && !canActOn(req) && (req.workflow?.status === 'pending' || viewOnly || isManager) && (
                           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                            Awaiting {req.required_approver_role === 'admin' ? 'HR' : req.required_approver_role}
+                            Awaiting {req.workflow?.status === 'pending'
+                              ? waitingFor(req.workflow)
+                              : req.required_approver_role === 'admin' ? 'HR' : req.required_approver_role}
                           </span>
                         )}
                       </td>
@@ -490,6 +514,10 @@ export default function RegularizeAttendancePage() {
           </div>
         </div>
       </div>
+
+      <Modal show={!!routeReq} onClose={() => setRouteReq(null)} title="Approval route" width="440px">
+        {routeReq && <ApprovalTimeline workflow={routeReq.workflow} />}
+      </Modal>
 
       {/* Edit a pending request's times — admin only */}
       {isAdmin && (

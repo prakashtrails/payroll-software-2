@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 
 const CX = 110, CY = 110, R_NUM = 78, R_INNER = 52;
 

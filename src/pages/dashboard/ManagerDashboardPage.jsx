@@ -5,7 +5,7 @@ import StatCard from '@/components/StatCard';
 import { useAuth } from '@/context/AuthContext';
 import { fetchDashboardStats } from '@/services/tenantService';
 import { fetchTodayAttendanceSummary, fetchMyMonthAttendance, clockIn as svcClockIn, clockOut as svcClockOut } from '@/services/attendanceService';
-import { todayStr, timeStr, fmtTime12, diffHours, monthLabel, elapsedSecondsToday } from '@/lib/helpers';
+import { todayStr, timeStr, fmtTime12, monthLabel, elapsedSecondsToday } from '@/lib/helpers';
 import { showToast } from '@/components/Toast';
 import { useGeofenceClock } from '@/hooks/useGeofenceClock';
 import { useLiveTrackingCapture } from '@/hooks/useLiveTrackingCapture';

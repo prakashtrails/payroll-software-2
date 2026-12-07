@@ -13,7 +13,7 @@ import {
 } from '@/services/attendanceService';
 import { fetchRecentUpdates } from '@/services/activityFeedService';
 import { submitWfhRequest } from '@/services/wfhService';
-import { monthLabel, todayStr, timeStr, fmtTime12, diffHours, fmtDuration, elapsedSecondsToday, isRaniwalaTenant } from '@/lib/helpers';
+import { monthLabel, todayStr, timeStr, fmtTime12, fmtDuration, elapsedSecondsToday, isRaniwalaTenant } from '@/lib/helpers';
 import { useGeofenceClock, AUTO_CLOCKOUT_GRACE_MS } from '@/hooks/useGeofenceClock';
 import { useLiveTrackingCapture } from '@/hooks/useLiveTrackingCapture';
 

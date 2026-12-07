@@ -416,7 +416,8 @@ export async function addCandidate(tenantId, addedBy, payload, resumeFile = null
     candidate_phone: payload.candidate_phone.replace(/\D/g, ''),
     notes: payload.notes?.trim() || '',
     source: payload.source || 'Direct',
-    resume_file_path: resumePath,
+    // An already-uploaded resume (one file added to several roles) is shared, not uploaded again.
+    resume_file_path: resumePath || payload.resume_file_path || null,
     stage: 'Applied',
     status: 'Submitted',
   });

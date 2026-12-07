@@ -1,10 +1,9 @@
 import React from 'react';
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
-import { lookupOrgCode, employeeJoinWorkspace } from '@/services/tenantService';
-import { signUp as otpSignUp, sendOtp, verifyOtp, detectIdentifierType } from '@/services/otpService';
+import { lookupOrgCode } from '@/services/tenantService';
+import { sendOtp, verifyOtp, detectIdentifierType } from '@/services/otpService';
 import { useDebounce } from '@/hooks/useDebounce';
 import { validatePassword } from '@/lib/helpers';
 import { recordCurrentPassword } from '@/services/employeeService';
@@ -109,7 +108,6 @@ function SuccessScreen({ mode, companyName, joinCode, onLogin }) {
 /* ─── ADMIN SIGNUP (Create Company) ─────────────────────────────────────────── */
 
 function AdminSignupForm({ onSuccess }) {
-  const { signUp } = useAuth();
 
   // Step 1 form state
   const [form, setForm] = useState({
@@ -118,7 +116,6 @@ function AdminSignupForm({ onSuccess }) {
   });
   const [step,      setStep]      = useState(1); // 1=form, 2=otp
   const [error,     setError]     = useState('');
-  const [submitting,setSubmitting]= useState(false);
 
   // Step 2 OTP state
   const [otp,        setOtp]       = useState('');
@@ -127,7 +124,6 @@ function AdminSignupForm({ onSuccess }) {
   const [successMsg, setSuccessMsg]= useState('');
   const [sending,    setSending]   = useState(false);
   const [verifying,  setVerifying] = useState(false);
-  const [isNewUser,  setIsNewUser] = useState(false);
 
   const set = (k) => (e) => setForm((p) => ({ ...p, [k]: e.target.value }));
 
@@ -342,7 +338,6 @@ function EmployeeJoinForm({ onSuccess }) {
   const [otpTarget,  setOtpTarget]  = useState('');
   const [otpType,    setOtpType]    = useState('email');
   const [successMsg, setSuccessMsg] = useState('');
-  const [isNewUser,  setIsNewUser]  = useState(false);
 
   const debouncedCode = useDebounce(form.orgCode, 500);
   const set = (k) => (e) => setForm((p) => ({ ...p, [k]: e.target.value }));

@@ -4,6 +4,8 @@ import JSZip from 'jszip';
 import {
   analyzeResume, scoreResume, suggestCriteriaFromJob, normalizeCriteria, criteriaHash,
   matchTerm, parseExperienceRequirement, guessName, hasCriteria,
+  titleMatch, splitSections, resumeQuality, suggestCriteriaFromText, splitJobDescription, scoreAgainstJobs,
+  applyAiReading, sanitizeAiReading,
 } from '../../src/lib/ats/atsEngine.js';
 import { extractResumeText, sniffResumeType } from '../../src/lib/ats/resumeText.js';
 
@@ -233,6 +235,107 @@ test('criteria are cleaned and fingerprinted', () => {
   assert.equal(c.shortlist_score, 1);
   assert.equal(criteriaHash({ must_have: ['Tally'] }), criteriaHash({ must_have: ['Tally', 'tally'] }));
   assert.notEqual(criteriaHash({ must_have: ['Tally'] }), criteriaHash({ must_have: ['GST'] }));
+});
+
+// ── Engine v2: Resume-Matcher checks, pasted JDs, several roles, AI reading ─
+
+test('job title: headline = full marks, body = part marks, word overlap = up to half', () => {
+  const sections = splitSections(ACCOUNTANT);
+  assert.equal(titleMatch(ACCOUNTANT, 'Accountant', { sections }).ratio, 0.75); // only in the work history
+  const headed = `RAHUL SHARMA\nAccountant\n${ACCOUNTANT}`;
+  assert.equal(titleMatch(headed, 'Accountant', { sections: splitSections(headed) }).ratio, 1);
+  const close = titleMatch(ACCOUNTANT, 'Accounts Manager', { sections });
+  assert.ok(close.ratio > 0 && close.ratio <= 0.5, `got ${close.ratio}`);
+  assert.equal(titleMatch(ACCOUNTANT, 'Pilot', { sections }).ratio, 0);
+  assert.equal(titleMatch(ACCOUNTANT, '', { sections }), null);
+});
+
+test('the job title counts in the score only when one is set', () => {
+  const base = { must_have: ['Tally', 'GST'], min_experience: 2 };
+  const without = scoreResume(ACCOUNTANT, base, { now: NOW });
+  assert.ok(!without.components.some((c) => c.key === 'title'));
+  const wrong = scoreResume(ACCOUNTANT, { ...base, role_title: 'Pilot' }, { now: NOW });
+  const right = scoreResume(ACCOUNTANT, { ...base, role_title: 'Senior Accountant' }, { now: NOW });
+  assert.ok(right.score > wrong.score, `${right.score} vs ${wrong.score}`);
+  assert.equal(right.title.ratio, 0.75);
+  // A title alone is not enough criteria to score against.
+  assert.equal(hasCriteria({ role_title: 'Accountant' }), false);
+});
+
+test('resume quality (report only): completeness and one date style', () => {
+  const q = analyzeResume(ACCOUNTANT, { now: NOW }).quality;
+  assert.equal(q.completeness, 100);
+  assert.deepEqual(q.missing, []);
+  assert.equal(q.date_consistency, 100);
+  const mixed = resumeQuality('Worked Apr 2021 - 03/2023 and Jan 2019 - Dec 2020\nTally', { sections: ['experience'], contacts: { emails: [], phones: [] } });
+  assert.equal(mixed.date_consistency, 75);
+  assert.deepEqual(mixed.missing, ['Education', 'Skills', 'Contact details']);
+  assert.equal(mixed.completeness, 25);
+  assert.equal(resumeQuality('Only 2019', {}).date_consistency, null);
+});
+
+test('engine v2 changes the criteria fingerprint, so saved v1 scores are re-scored', () => {
+  assert.match(criteriaHash({ must_have: ['Tally'] }), /^2-/);
+});
+
+test('criteria from a pasted job description: requirements, experience and location lines, perks ignored', () => {
+  const jd = `Accountant
+Location: Jaipur
+Experience: 2-5 years
+Office timing 10 am to 7 pm
+Job Description
+Handle day to day accounting and bank reconciliation.
+Requirements:
+- Tally Prime, GST returns, TDS
+- Advanced Excel
+- B.Com or M.Com
+Benefits
+PF, ESIC, Mediclaim`;
+  const c = suggestCriteriaFromText(jd, 'Accountant');
+  assert.equal(c.role_title, 'Accountant');
+  assert.deepEqual([...c.must_have].sort(), ['GST', 'MS Excel', 'TDS', 'Tally']);
+  assert.ok(c.nice_to_have.includes('Bank Reconciliation'));
+  assert.ok(!c.nice_to_have.some((s) => /PF/.test(s)), 'perks are not skills');
+  assert.equal(c.min_experience, 2);
+  assert.equal(c.max_experience, 5);
+  assert.equal(c.education, 'Graduate');
+  assert.deepEqual(c.locations, ['Jaipur']);
+  const { requirements } = splitJobDescription(jd);
+  assert.match(requirements, /Tally Prime/);
+  assert.doesNotMatch(requirements, /Mediclaim/);
+});
+
+test('one resume against several roles, best fit first; roles without criteria left out', () => {
+  const out = scoreAgainstJobs(ACCOUNTANT, [
+    { id: 'sales', title: 'Sales Executive', criteria: { role_title: 'Sales Executive', must_have: ['Customer Handling', 'Jewellery Sales'] } },
+    { id: 'acc', title: 'Accountant', criteria: { role_title: 'Accountant', must_have: ['Tally', 'GST'], min_experience: 2 } },
+    { id: 'none', title: 'Driver', criteria: {} },
+  ], { now: NOW });
+  assert.deepEqual(out.map((o) => o.job_id), ['acc', 'sales']);
+  assert.ok(out[0].score > out[1].score);
+});
+
+test('AI reading only fills gaps, flags disagreements, and is marked where it decides a skill', () => {
+  const parsed = analyzeResume(ACCOUNTANT, { now: NOW });
+  const ai = { total_experience_years: 9, education_level: 'Post Graduate', skills: ['Payroll Processing', 'Tally'], summary: 'Accounts exec.', bogus: 1 };
+  const merged = applyAiReading(parsed, ai);
+  assert.equal(merged.experience.years, parsed.experience.years, 'the rules keep their reading');
+  assert.ok(merged.flags.some((f) => /AI reads about 9 yrs/.test(f)));
+  assert.equal(merged.education.level, parsed.education.level);
+  assert.equal(merged.ai.bogus, undefined, 'unknown fields dropped');
+  const r = scoreResume(ACCOUNTANT, { must_have: ['Payroll Processing'] }, { parsed: merged, now: NOW });
+  assert.equal(r.must[0].matched, true);
+  assert.equal(r.must[0].via, 'ai');
+
+  // Prose experience the rules can't read: the AI's total is used and labelled.
+  const prose = analyzeResume(FRESHER.replace('Fresher looking', 'Looking'), { now: NOW });
+  assert.equal(prose.experience.years, null);
+  const filled = applyAiReading(prose, { total_experience_years: 1.5, education_level: 'Doctorate' });
+  assert.equal(filled.experience.years, 1.5);
+  assert.equal(filled.experience.source, 'ai');
+  assert.equal(filled.education.level, 'Graduate', 'BCA read by the rules wins over the AI');
+  assert.equal(applyAiReading(prose, null), prose);
+  assert.equal(sanitizeAiReading({ total_experience_years: 99, education_level: 'PhD' }).total_experience_years, null);
 });
 
 // ── File reading ────────────────────────────────────────────────────────

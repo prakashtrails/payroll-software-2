@@ -32,6 +32,8 @@ const LINKS = {
   recruitment:             { admin: '/recruitment-pipeline', manager: '/recruitment-pipeline', param: 'candidate' },
   // A request an L1 filed was decided (20261024_2): related_id is the employee.
   l1_requests:             { admin: '/l1-employees', manager: '/l1-employees', employee: '/l1-employees', param: 'id' },
+  // A Warning / PIP letter from HR (20261207_1): related_id is the letter.
+  hr_letters:              { employee: '/my-letters', param: 'letter' },
 };
 
 // Management (Raniwala owners, 20261126_4) use the manager pages, except

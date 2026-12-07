@@ -1,135 +1,123 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Modal from '@/components/Modal';
-import { readResume } from '@/lib/ats/resumeTextBrowser';
-import { analyzeResume } from '@/lib/ats/atsEngine';
-import { addCandidate, MANUAL_SOURCES, RESUME_ACCEPT, RESUME_MAX_BYTES } from '@/services/hiringService';
-import { screenFromText } from '@/services/atsService';
+import { MANUAL_SOURCES, RESUME_ACCEPT, RESUME_MAX_BYTES } from '@/services/hiringService';
+import { atsQueue } from '@/lib/ats/screeningQueue';
+import { enqueueUpload, setQueueCriteria } from '@/services/atsQueueTasks';
 
-const MAX_FILES = 50;
-
-/** "Rahul_Sharma_Resume (1).pdf" → "Rahul Sharma" */
-function nameFromFile(fileName) {
-  return fileName
-    .replace(/\.[a-z0-9]+$/i, '')
-    .replace(/\(\d+\)/g, ' ')
-    .replace(/\b(resume|résumé|cv|curriculum vitae|biodata|bio data|updated|latest|final|new|naukri|profile)\b/gi, ' ')
-    .replace(/[_\-.\d]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase()
-    .replace(/(^|\s)([a-z])/g, (_, p, c) => p + c.toUpperCase())
-    .slice(0, 100);
-}
+const MAX_FILES = 100;
+const ICON = { waiting: 'fa-clock', working: 'fa-spinner fa-spin', done: 'fa-circle-check', skipped: 'fa-forward', error: 'fa-circle-xmark' };
 
 /**
- * Many resumes at once (a Naukri download, an agency's batch, walk-ins):
- * each becomes a candidate on this job with name / email / phone read from
- * the resume, and is screened straight away. Someone already on this job
- * with the same email or phone is skipped, not duplicated.
+ * Many resumes at once (a Naukri download, an agency's batch, walk-ins), for
+ * one role or several: each resume becomes a candidate on every chosen role,
+ * with name / email / phone read from the resume, and is scored against each
+ * role's own criteria. The work runs in the background queue — HR can close
+ * this window, switch roles, or start another upload for another role.
  */
-export default function AtsBulkUploadModal({ show, onClose, tenantId, profileId, job, existing, criteria, onDone }) {
+export default function AtsBulkUploadModal({ show, onClose, tenantId, profileId, job, jobs, candidates, criteriaByJob, useAi }) {
   const [files, setFiles] = useState([]);
   const [source, setSource] = useState('Job Portal');
-  const [rows, setRows] = useState([]);
-  const [running, setRunning] = useState(false);
+  const [roleIds, setRoleIds] = useState([]);
+  const [batch, setBatch] = useState(null);
+  const snap = useSyncExternalStore(atsQueue.subscribe, atsQueue.snapshot);
 
-  useEffect(() => { if (show) { setFiles([]); setRows([]); setRunning(false); } }, [show]);
+  useEffect(() => {
+    if (show) { setFiles([]); setBatch(null); lastRows.current = []; setRoleIds(job ? [job.id] : []); }
+  }, [show, job]);
 
-  const pick = (list) => {
-    const arr = [...(list || [])].slice(0, MAX_FILES);
-    setFiles(arr);
-    setRows(arr.map((f) => ({
-      name: f.name,
-      state: f.size > RESUME_MAX_BYTES ? 'error' : 'waiting',
-      note: f.size > RESUME_MAX_BYTES ? 'Larger than 5 MB' : '',
-    })));
+  const roleOptions = useMemo(() => jobs.filter((j) => j.status !== 'Closed' || j.id === job?.id), [jobs, job]);
+  const toggleRole = (id) => setRoleIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+
+  const pick = (list) => setFiles([...(list || [])].slice(0, MAX_FILES));
+  const tooBig = files.filter((f) => f.size > RESUME_MAX_BYTES).length;
+
+  const start = () => {
+    const roles = roleIds.map((id) => jobs.find((j) => j.id === id)).filter(Boolean).map((j) => {
+      setQueueCriteria(j.id, criteriaByJob[j.id]);
+      return { job: j, existing: candidates.filter((c) => c.job_posting_id === j.id) };
+    });
+    if (!roles.length || !files.length) return;
+    setBatch(enqueueUpload({ tenantId, profileId, files, roles, source, useAi }));
   };
 
-  const run = async () => {
-    setRunning(true);
-    const seenEmails = new Set(existing.map((r) => (r.candidate_email || '').toLowerCase()).filter(Boolean));
-    const seenPhones = new Set(existing.map((r) => (r.candidate_phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean));
-    let added = 0;
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      if (rows[i]?.state === 'error') continue;
-      const update = (patch) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-      update({ state: 'working', note: 'Reading…' });
-      try {
-        const read = await readResume(f);
-        const parsed = analyzeResume(read.text);
-        const email = parsed.contacts.emails[0] || '';
-        const phone = parsed.contacts.phones[0] || '';
-        const name = parsed.name || nameFromFile(f.name) || 'Candidate';
-        if ((email && seenEmails.has(email)) || (phone && seenPhones.has(phone))) {
-          update({ state: 'skipped', note: `${name} is already a candidate for this job` });
-          continue;
-        }
-        update({ note: 'Adding…' });
-        const { data: referral, error } = await addCandidate(tenantId, profileId, {
-          job_posting_id: job.id,
-          candidate_name: name,
-          candidate_email: email,
-          candidate_phone: phone,
-          source,
-          notes: `Added by bulk resume upload (${f.name})`,
-        }, f);
-        if (error || !referral) throw new Error(error?.message || 'Could not add the candidate');
-        if (email) seenEmails.add(email);
-        if (phone) seenPhones.add(phone);
-        const { error: scrErr } = await screenFromText(tenantId, referral, profileId, read, criteria);
-        added++;
-        const missing = [!email && 'email', !phone && 'phone'].filter(Boolean);
-        update({
-          state: 'done',
-          note: `${name}${missing.length ? ` — no ${missing.join(' or ')} found on the resume` : ''}${scrErr ? ' — added, but the screening could not be saved' : ''}${!parsed.readable ? ' — no readable text (scanned?)' : ''}`,
-        });
-      } catch (e) {
-        update({ state: 'error', note: String(e?.message || e).slice(0, 160) });
-      }
-    }
-    setRunning(false);
-    if (added) onDone?.(added);
-  };
-
-  const finished = rows.length > 0 && rows.every((r) => !['waiting', 'working'].includes(r.state));
-  const icon = { waiting: 'fa-clock', working: 'fa-spinner fa-spin', done: 'fa-circle-check', skipped: 'fa-forward', error: 'fa-circle-xmark' };
+  // The queue forgets a finished role after a few seconds; this window keeps its last view of the batch.
+  const lastRows = useRef([]);
+  const rows = useMemo(() => {
+    if (!batch) return [];
+    const out = [];
+    for (const lane of snap.lanes) for (const item of lane.items) if (item.id.startsWith(`${batch}:`)) out.push(item);
+    if (!out.length) return lastRows.current;
+    const byId = new Map(lastRows.current.map((r) => [r.id, r]));
+    out.forEach((r) => byId.set(r.id, r));
+    lastRows.current = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+    return lastRows.current;
+  }, [snap, batch]);
+  const finished = batch && rows.length > 0 && rows.every((r) => !['waiting', 'working'].includes(r.state));
+  const counts = rows.reduce((m, r) => ({ ...m, [r.state]: (m[r.state] || 0) + 1 }), {});
 
   return (
-    <Modal show={show} onClose={running ? () => {} : onClose} title={`Upload resumes — ${job?.title || ''}`} width="600px"
+    <Modal show={show} onClose={onClose} title={batch ? 'Screening resumes' : 'Upload resumes'} width="640px"
       footer={<>
-        <button className="btn btn-outline" disabled={running} onClick={onClose}>{finished ? 'Close' : 'Cancel'}</button>
-        {!finished && <button className="btn btn-primary" disabled={running || !files.length} onClick={run}>{running ? 'Working…' : `Add & screen ${files.length || ''}`}</button>}
+        <button className="btn btn-outline" onClick={onClose}>{batch ? (finished ? 'Close' : 'Close — keep screening in the background') : 'Cancel'}</button>
+        {!batch && (
+          <button className="btn btn-primary" disabled={!files.length || !roleIds.length} onClick={start}>
+            Add & screen {files.length || ''}{roleIds.length > 1 ? ` × ${roleIds.length} roles` : ''}
+          </button>
+        )}
       </>}
     >
-      <p className="ats-muted" style={{ marginTop: 0 }}>
-        Each resume becomes a candidate on this job. Name, email and phone are read from the resume, and it is screened straight away.
-        Anyone already on this job with the same email or phone is skipped.
-      </p>
-      <div className="form-row">
-        <div className="form-group">
-          <label className="form-label">Resumes (PDF / Word, up to {MAX_FILES}, 5 MB each)</label>
-          <input className="form-input" type="file" multiple accept={RESUME_ACCEPT} disabled={running} onChange={(e) => pick(e.target.files)} />
-        </div>
-        <div className="form-group" style={{ maxWidth: 180 }}>
-          <label className="form-label">Source</label>
-          <select className="form-select" value={source} disabled={running} onChange={(e) => setSource(e.target.value)}>
-            {MANUAL_SOURCES.filter((s) => s !== 'Referral').map((s) => <option key={s}>{s}</option>)}
-          </select>
-        </div>
-      </div>
-      {rows.length > 0 && (
-        <ul className="ats-upload-list">
-          {rows.map((r, i) => (
-            <li key={`${r.name}-${i}`} className={r.state}>
-              <i className={`fas ${icon[r.state]}`} />
-              <div>
-                <div className="ats-upload-file">{r.name}</div>
-                {r.note && <div className="ats-muted" style={{ fontSize: 11 }}>{r.note}</div>}
-              </div>
-            </li>
-          ))}
-        </ul>
+      {!batch ? (
+        <>
+          <p className="ats-muted" style={{ marginTop: 0 }}>
+            Each resume becomes a candidate on every role you tick, and is scored against that role's criteria.
+            Name, email and phone are read from the resume; anyone already on a role with the same email or phone is skipped there.
+            {useAi && <> Resumes are also read by AI (switched on for your company).</>}
+          </p>
+          <div className="form-group">
+            <label className="form-label">Roles to screen for</label>
+            <div className="ats-role-picks">
+              {roleOptions.map((j) => (
+                <label key={j.id} className={roleIds.includes(j.id) ? 'on' : ''}>
+                  <input type="checkbox" checked={roleIds.includes(j.id)} onChange={() => toggleRole(j.id)} />
+                  <span>{j.title}{j.department ? <span className="ats-muted"> · {j.department}</span> : null}</span>
+                  {!criteriaByJob[j.id] && <span className="badge badge-secondary" style={{ fontSize: 10 }} title="Scores appear once criteria are set for this role">no criteria yet</span>}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="form-row">
+            <div className="form-group">
+              <label className="form-label">Resumes (PDF / Word, up to {MAX_FILES}, 5 MB each)</label>
+              <input className="form-input" type="file" multiple accept={RESUME_ACCEPT} onChange={(e) => pick(e.target.files)} />
+              {tooBig > 0 && <div className="form-hint" style={{ color: 'var(--danger)' }}>{tooBig} file{tooBig === 1 ? ' is' : 's are'} over 5 MB and will be skipped.</div>}
+            </div>
+            <div className="form-group" style={{ maxWidth: 180 }}>
+              <label className="form-label">Source</label>
+              <select className="form-select" value={source} onChange={(e) => setSource(e.target.value)}>
+                {MANUAL_SOURCES.filter((s) => s !== 'Referral').map((s) => <option key={s}>{s}</option>)}
+              </select>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="ats-muted" style={{ fontSize: 12, marginBottom: 6 }}>
+            {finished ? 'Finished' : 'Working'} — {counts.done || 0} added{counts.skipped ? `, ${counts.skipped} skipped` : ''}{counts.error ? `, ${counts.error} failed` : ''}
+            {(counts.waiting || counts.working) ? `, ${(counts.waiting || 0) + (counts.working || 0)} to go` : ''}.
+            {!finished && ' You can close this window: screening carries on, and you can start another upload for another role.'}
+          </div>
+          <ul className="ats-upload-list">
+            {rows.map((r) => (
+              <li key={r.id} className={r.state}>
+                <i className={`fas ${ICON[r.state] || 'fa-clock'}`} />
+                <div>
+                  <div className="ats-upload-file">{r.label}</div>
+                  {r.note && <div className="ats-muted" style={{ fontSize: 11 }}>{r.note}</div>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </Modal>
   );

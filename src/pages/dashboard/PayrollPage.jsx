@@ -95,7 +95,7 @@ export default function RunPayrollPage() {
   // Raniwala: OT hours HR set for the month (payroll_month_inputs.ot_hours) —
   // used instead of the hours worked out from attendance.
   const [hrOtHours, setHrOtHours]                           = useState({});
-  const [overtimeRequests, setOvertimeRequests]             = useState([]);
+  const [, setOvertimeRequests]                             = useState([]);
   const [loading,             setLoading]             = useState(true);
   const [processingComp,      setProcessingComp]      = useState(false);
   const [processingNonComp,   setProcessingNonComp]   = useState(false);

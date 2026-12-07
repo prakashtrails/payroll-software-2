@@ -49,7 +49,7 @@ export const FEATURE_REGISTRY = [
   { key: 'hiring', name: 'Job Postings', category: 'Hiring', description: 'Open job postings and candidate pipeline.', sort_order: 300 },
   { key: 'careers_page', name: 'Careers Page', category: 'Hiring', description: 'Public careers page (crewcore.in/careers/<company>) listing open job postings, with online applications and CV upload. HR still switches it on and picks the URL from Job Postings.', sort_order: 302, since: '2026-10' },
   { key: 'recruitment_pipeline', name: 'Recruitment Pipeline', category: 'Hiring', description: 'End-to-end candidate pipeline: requisition, interviews, offer, and onboarding hand-off, mapped to the recruitment SOP.', sort_order: 305, since: '2026-09' },
-  { key: 'ats_screening', name: 'Resume Screening (ATS)', category: 'Hiring', description: 'Ranks the candidates of each job by how well their resume fits: must-have skills, experience, education and location, with must-pass rules, a score out of 100, the reasons behind it, bulk shortlist/reject and bulk resume upload.', sort_order: 306, since: '2026-11' },
+  { key: 'ats_screening', name: 'Resume Screening (ATS)', category: 'Hiring', description: 'Ranks the candidates of each job by how well their resume fits: must-have skills, experience, education, location and job title, with must-pass rules, a score out of 100, the reasons behind it, bulk shortlist/reject, bulk resume upload to one or several roles at once (screened in the background, several roles together), criteria from a pasted job description and each candidate’s fit for the other open roles.', sort_order: 306, since: '2026-11' },
   { key: 'headcount_requests', name: 'Headcount Requests', category: 'Hiring', description: 'Requests to open new headcount.', sort_order: 310 },
   { key: 'interviews', name: 'Interviews', category: 'Hiring', description: 'Interview scheduling and feedback.', sort_order: 320 },
   { key: 'offer_letters', name: 'Offer Letters', category: 'Hiring', description: 'Offer letter generation and tracking.', sort_order: 330 },
@@ -59,6 +59,7 @@ export const FEATURE_REGISTRY = [
   { key: 'performance_one_on_ones', name: '1:1 Meetings', category: 'Performance', description: 'One-on-one meeting scheduling and notes.', sort_order: 410 },
   { key: 'performance_feedback', name: 'Feedback', category: 'Performance', description: 'Peer and manager feedback.', sort_order: 420 },
   { key: 'performance_pip', name: 'PIP', category: 'Performance', description: 'Performance improvement plans.', sort_order: 430 },
+  { key: 'hr_letters', name: 'Warning Letters & PIP', category: 'Performance', description: 'HR issues Attendance Warning Letters and Performance Improvement Plan letters from an editable template: preview each employee’s letter, then send it to their CrewCore app and email.', sort_order: 435, since: '2026-12' },
   { key: 'performance_reviews', name: 'Performance Reviews', category: 'Performance', description: 'Review cycles: self review, manager review, calibration, final ratings, sharing results and acknowledgement.', sort_order: 440, since: '2026-10' },
 
   { key: 'salary_structure', name: 'Salary Structure', category: 'Payroll', description: 'Employee salary component structure.', sort_order: 500 },
@@ -69,6 +70,8 @@ export const FEATURE_REGISTRY = [
   { key: 'tax_slabs', name: 'Income Tax Slabs', category: 'Payroll', description: 'Income tax slab configuration.', sort_order: 550 },
 
   { key: 'approval_chains', name: 'Approval Chains', category: 'System', description: 'Multi-step approval workflow configuration.', sort_order: 600 },
+  // Off until switched on per company (DB: wf_feature_on treats a missing toggle as off).
+  { key: 'approval_workflows', name: 'Approval Workflows', category: 'System', description: 'Multi-level approval routes (manager, department head, HR, a named person) with conditions, delegation and a full approval trail. Pilot: Regularize requests.', sort_order: 605, is_premium: true, since: '2026-12' },
 
   // Premium: is_premium defaults every other entry above to `false` (enabled
   // by default, same as before). A premium feature instead defaults to OFF
@@ -78,6 +81,7 @@ export const FEATURE_REGISTRY = [
   { key: 'ai_assistant', name: 'AI Assistant', category: 'Premium', description: 'In-app AI chat assistant: answers how-to questions, finds pages, looks up your own leave, attendance, payslips and tasks, and creates tasks.', sort_order: 710, is_premium: true, since: '2026-10' },
   { key: 'ai_meetings', name: 'AI Meeting Notes', category: 'Premium', description: 'Paste or upload a meeting transcript; AI writes the summary and turns action items into assigned tasks.', sort_order: 720, is_premium: true, since: '2026-10' },
   { key: 'meeting_room', name: 'Meeting Room', category: 'Premium', description: 'HR and managers hold online (video) or in-person meetings on fixed agenda templates; an AI note taker transcribes live and sends the notes, decisions and action items to everyone who joined.', sort_order: 730, is_premium: true, since: '2026-11' },
+  { key: 'ats_ai', name: 'AI Resume Reading', category: 'Premium', description: 'Resume Screening reads each resume (and a pasted job description) with AI as well as its own rules: experience written as prose, unusual degree names and skills in other words are picked up. The resume text is sent to the AI provider; each resume is one AI request. Needs Resume Screening on.', sort_order: 740, is_premium: true, since: '2026-12' },
 ];
 
 /** Registry entry by key, for code-only metadata (e.g. `since`) the DB row doesn't carry. */

@@ -1,27 +1,35 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import Header from '@/components/Header';
 import Modal from '@/components/Modal';
 import { showToast } from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
+import { useFeatures } from '@/context/FeatureContext';
 import AtsCriteriaModal from '@/components/ats/AtsCriteriaModal';
 import AtsReportModal from '@/components/ats/AtsReportModal';
 import AtsBulkUploadModal from '@/components/ats/AtsBulkUploadModal';
+import AtsRoleModal from '@/components/ats/AtsRoleModal';
+import AtsAddCandidateModal from '@/components/ats/AtsAddCandidateModal';
 import {
-  listJobPostings, listAllReferrals, advanceReferralStage, getResumeUrl, uploadResume,
+  listJobPostings, listAllReferrals, advanceReferralStage, getResumeUrl, uploadResume, addCandidate,
   TERMINAL_STAGES, RESUME_ACCEPT, RESUME_MAX_BYTES,
 } from '@/services/hiringService';
 import {
-  getJobCriteria, saveJobCriteria, listScreenings, getScreeningTexts, screenCandidate, rescoreScreening,
+  getJobCriteria, saveJobCriteria, listScreenings, getScreeningTexts, screenCandidate, listAllJobCriteria,
   screeningNeeds, attachResume,
 } from '@/services/atsService';
-import { VERDICTS, normalizeCriteria, suggestCriteriaFromJob, hasCriteria } from '@/lib/ats/atsEngine';
+import { enqueueSync, setQueueCriteria } from '@/services/atsQueueTasks';
+import { atsQueue } from '@/lib/ats/screeningQueue';
+import { VERDICTS, normalizeCriteria, suggestCriteriaFromJob, hasCriteria, scoreAgainstJobs } from '@/lib/ats/atsEngine';
 import { fmt } from '@/lib/helpers';
 import './AtsScreeningPage.css';
 
-// Resume Screening (ATS) — 20261128_7. Pick a job, set what a good resume
-// for it contains, and every candidate's resume is read, scored out of 100
-// and ranked, with the reasons. Shortlist / reject straight from the list.
+// Resume Screening (ATS) — 20261128_7. Describe the role (or pick a job),
+// set what a good resume for it contains, and every candidate's resume is
+// read, scored out of 100 and ranked, with the reasons. Shortlist / reject
+// straight from the list. Reading and scoring run in a background queue
+// (src/lib/ats/screeningQueue.js), one lane per role, so several roles
+// screen at the same time and switching roles doesn't stop anything.
 
 const ROW_STATES = {
   ...VERDICTS,
@@ -37,6 +45,9 @@ const isSetupError = (e) => e && (e.code === '42P01' || e.code === 'PGRST205' ||
 
 export default function AtsScreeningPage() {
   const { tenant, profile } = useAuth();
+  const { isEnabled } = useFeatures();
+  const aiOn = isEnabled('ats_ai');
+  const canCreateRole = profile?.role === 'admin';
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
@@ -48,7 +59,10 @@ export default function AtsScreeningPage() {
   const [screenings, setScreenings] = useState({});
   const [jobLoading, setJobLoading] = useState(false);
   const [setupMissing, setSetupMissing] = useState(false);
-  const [progress, setProgress] = useState(null);
+  const [allCriteria, setAllCriteria] = useState({}); // jobId -> criteria, for roles that have them
+  const [showRole, setShowRole] = useState(false);
+  const [otherRoles, setOtherRoles] = useState(undefined);
+  const queue = useSyncExternalStore(atsQueue.subscribe, atsQueue.snapshot);
 
   const [filters, setFilters] = useState({ q: '', verdict: '', stage: 'active', sort: 'score' });
   const [selected, setSelected] = useState(() => new Set());
@@ -56,18 +70,24 @@ export default function AtsScreeningPage() {
   const [savingCriteria, setSavingCriteria] = useState(false);
   const [reportFor, setReportFor] = useState(null);
   const [showUpload, setShowUpload] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
   const [rejectIds, setRejectIds] = useState(null);
   const [rejectReason, setRejectReason] = useState(DEFAULT_REJECT);
   const [busy, setBusy] = useState(false);
 
-  const runToken = useRef(0);
   const screeningsRef = useRef({});
+  const jobIdRef = useRef(jobId);
+  const criteriaRef = useRef(null);
+  const candidatesRef = useRef([]);
   const attachInput = useRef(null);
   const attachTarget = useRef(null);
   useEffect(() => { screeningsRef.current = screenings; }, [screenings]);
+  useEffect(() => { jobIdRef.current = jobId; }, [jobId]);
+  useEffect(() => { candidatesRef.current = candidates; }, [candidates]);
 
   const job = jobs.find((j) => j.id === jobId) || null;
   const criteria = useMemo(() => normalizeCriteria(criteriaRow?.criteria), [criteriaRow]);
+  useEffect(() => { criteriaRef.current = criteria; }, [criteria]);
   const jobCandidates = useMemo(() => candidates.filter((c) => c.job_posting_id === jobId), [candidates, jobId]);
 
   // ── Loading ──────────────────────────────────────────────────────────
@@ -80,8 +100,9 @@ export default function AtsScreeningPage() {
   useEffect(() => {
     if (!tenant) return;
     (async () => {
-      const [{ data: jp }, cands] = await Promise.all([listJobPostings(tenant.id), loadCandidates()]);
+      const [{ data: jp }, cands, { data: crits }] = await Promise.all([listJobPostings(tenant.id), loadCandidates(), listAllJobCriteria(tenant.id)]);
       setJobs(jp);
+      setAllCriteria(Object.fromEntries((crits || []).filter((c) => hasCriteria(c.criteria)).map((c) => [c.job_posting_id, c.criteria])));
       setBaseLoaded(true);
       setJobId((cur) => {
         if (cur && jp.some((j) => j.id === cur)) return cur;
@@ -93,46 +114,56 @@ export default function AtsScreeningPage() {
     })();
   }, [tenant, loadCandidates]);
 
-  /** Reads new/replaced resumes and re-scores out-of-date ones, three at a time. */
-  const runSync = useCallback(async (crit, cands, scrMap) => {
-    const token = ++runToken.current;
-    const work = cands.map((r) => ({ r, need: screeningNeeds(r, scrMap[r.id], crit) })).filter((w) => w.need);
-    if (!work.length) { setProgress(null); return; }
-    setProgress({ done: 0, total: work.length });
-    const scoreIds = work.filter((w) => w.need === 'score').map((w) => w.r.id);
-    const texts = scoreIds.length ? (await getScreeningTexts(scoreIds)).data : new Map();
-    let done = 0;
-    let failed = null;
-    const queue = [...work];
-    const worker = async () => {
-      while (queue.length && token === runToken.current) {
-        const { r, need } = queue.shift();
-        const text = texts.get(r.id);
-        const res = need === 'score' && text
-          ? await rescoreScreening(tenant.id, r, profile.id, text, scrMap[r.id], crit)
-          : await screenCandidate(tenant.id, r, profile.id, crit);
-        if (token !== runToken.current) return;
-        if (res.data) setScreenings((s) => ({ ...s, [r.id]: res.data }));
-        else if (res.error) failed = res.error;
-        done++;
-        setProgress({ done, total: work.length });
+  /**
+   * Queues reading of new/replaced resumes and re-scoring of out-of-date
+   * ones for a role. The queue keeps going when HR switches roles; a role
+   * already being worked on just has its missing items added.
+   */
+  const runSync = useCallback((forJob, crit, cands, scrMap) => {
+    if (!forJob) return;
+    setQueueCriteria(forJob.id, crit);
+    const items = cands
+      .map((r) => ({ r, need: screeningNeeds(r, scrMap[r.id], crit), screening: scrMap[r.id] }))
+      .filter((w) => w.need && !atsQueue.has(forJob.id, `sync:${w.r.id}`));
+    if (items.length) enqueueSync({ tenantId: tenant.id, profileId: profile.id, job: forJob, items, useAi: aiOn });
+  }, [tenant, profile, aiOn]);
+
+  // Every finished task: show its screening if it is for the role on screen, and pick up new candidates.
+  const reloadTimer = useRef(null);
+  useEffect(() => atsQueue.onTaskDone(({ result }) => {
+    if (!result) return;
+    if (result.referral) {
+      clearTimeout(reloadTimer.current);
+      reloadTimer.current = setTimeout(() => { loadCandidates(); }, 800);
+    }
+    if (result.screening && result.jobId === jobIdRef.current) {
+      setScreenings((s) => ({ ...s, [result.screening.referral_id]: result.screening }));
+      // Criteria changed while this one was being scored: queue it again with the new ones.
+      const r = (result.referral || candidatesRef.current.find((c) => c.id === result.screening.referral_id));
+      const crit = criteriaRef.current;
+      if (r && crit && screeningNeeds(r, result.screening, crit) === 'score') {
+        const j = { id: result.jobId, title: atsQueue.snapshot().lanes.find((l) => l.key === result.jobId)?.label || '' };
+        runSync(j, crit, [r], { [r.id]: result.screening });
       }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-    if (token !== runToken.current) return;
-    setProgress(null);
-    if (failed) showToast(isSetupError(failed) ? 'Resume screening is not set up yet — the database update is pending.' : `Some resumes could not be saved: ${failed.message}`, 'error');
-  }, [tenant, profile]);
+    }
+  }), [loadCandidates, runSync]);
+  useEffect(() => () => clearTimeout(reloadTimer.current), []);
+
+  // Lets finished roles drop off the "screening" panel a few seconds after they finish.
+  const anyFinished = queue.lanes.some((l) => l.finished);
+  useEffect(() => {
+    if (!anyFinished) return undefined;
+    const t = setInterval(() => atsQueue.tick(), 2000);
+    return () => clearInterval(t);
+  }, [anyFinished]);
 
   useEffect(() => {
     if (!baseLoaded || !jobId) return;
     let cancelled = false;
-    runToken.current++; // stop any run for the previous job
     setJobLoading(true);
     setCriteriaRow(undefined);
     setScreenings({});
     setSelected(new Set());
-    setProgress(null);
     (async () => {
       const [{ data: crit, error: critErr }, { data: rows, error: scrErr }] = await Promise.all([getJobCriteria(jobId), listScreenings(jobId)]);
       if (cancelled) return;
@@ -147,7 +178,7 @@ export default function AtsScreeningPage() {
       setScreenings(map);
       setJobLoading(false);
       const cands = candidates.filter((c) => c.job_posting_id === jobId);
-      runSync(normalizeCriteria(crit?.criteria), cands, map);
+      runSync(jobs.find((j) => j.id === jobId), normalizeCriteria(crit?.criteria), cands, map);
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -209,14 +240,25 @@ export default function AtsScreeningPage() {
     setSavingCriteria(false);
     if (error) return showToast(isSetupError(error) ? 'Resume screening is not set up yet — the database update is pending.' : `Could not save: ${error.message}`, 'error');
     setCriteriaRow({ criteria: next, updated_at: new Date().toISOString() });
+    setAllCriteria((m) => ({ ...m, [jobId]: next }));
     setShowCriteria(false);
     showToast('Criteria saved — ranking candidates', 'success');
-    runSync(next, jobCandidates, screeningsRef.current);
+    runSync(job, next, jobCandidates, screeningsRef.current);
   };
 
   const refreshAndSync = async () => {
     const cands = await loadCandidates();
-    runSync(criteria, cands.filter((c) => c.job_posting_id === jobId), screeningsRef.current);
+    runSync(job, criteria, cands.filter((c) => c.job_posting_id === jobId), screeningsRef.current);
+  };
+
+  // A role described from this page: open its criteria straight away, pre-filled from the description.
+  const onRoleCreated = async (created) => {
+    setShowRole(false);
+    const { data: jp } = await listJobPostings(tenant.id);
+    setJobs(jp.some((j) => j.id === created.id) ? jp : [created, ...jp]);
+    chooseJob(created.id);
+    showToast(`${created.title} saved — check the criteria read from the description, then upload resumes`, 'success');
+    setTimeout(() => setShowCriteria(true), 300);
   };
 
   const openResume = async (path) => {
@@ -227,7 +269,7 @@ export default function AtsScreeningPage() {
 
   const rescreenOne = async (r) => {
     setBusy(true);
-    const { data, error } = await screenCandidate(tenant.id, r, profile.id, criteria);
+    const { data, error } = await screenCandidate(tenant.id, r, profile.id, criteria, { useAi: aiOn });
     setBusy(false);
     if (error) return showToast(`Could not re-read: ${error.message}`, 'error');
     setScreenings((s) => ({ ...s, [r.id]: data }));
@@ -289,6 +331,55 @@ export default function AtsScreeningPage() {
   const strongApplied = visible.filter(({ r, state }) => state === 'strong' && r.stage === 'Applied');
 
   const report = reportFor ? rows.find(({ r }) => r.id === reportFor) : null;
+
+  // "Fit for other roles": the saved resume text scored against every other role with criteria, in the browser.
+  const reportScreening = report?.state === 'pending' ? null : report?.s;
+  useEffect(() => {
+    if (!reportFor || !reportScreening || reportScreening.status !== 'ok') { setOtherRoles(undefined); return undefined; }
+    let cancelled = false;
+    setOtherRoles(null);
+    (async () => {
+      const { data } = await getScreeningTexts([reportFor]);
+      if (cancelled) return;
+      const text = data.get(reportFor) || '';
+      const others = jobs.filter((j) => j.id !== jobId && j.status !== 'Closed' && allCriteria[j.id]);
+      const scored = text ? scoreAgainstJobs(text, others.map((j) => ({ id: j.id, title: j.title, criteria: allCriteria[j.id] })), { parsed: reportScreening.parsed }) : [];
+      const me = candidates.find((c) => c.id === reportFor);
+      const email = (me?.candidate_email || '').toLowerCase();
+      const phone = (me?.candidate_phone || '').replace(/\D/g, '').slice(-10);
+      setOtherRoles(scored.map((o) => ({
+        ...o,
+        status: jobs.find((j) => j.id === o.job_id)?.status,
+        inRole: candidates.some((c) => c.job_posting_id === o.job_id && ((email && (c.candidate_email || '').toLowerCase() === email)
+          || (phone && (c.candidate_phone || '').replace(/\D/g, '').slice(-10) === phone))),
+      })));
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reportFor, reportScreening?.screened_at, allCriteria, jobs.length, candidates.length]);
+
+  /** Adds this candidate (same resume, no re-upload) to another role and screens them there. */
+  const addToRole = async (targetJobId) => {
+    const r = report?.r;
+    const target = jobs.find((j) => j.id === targetJobId);
+    if (!r || !target) return;
+    setBusy(true);
+    const { data: referral, error } = await addCandidate(tenant.id, profile.id, {
+      job_posting_id: target.id,
+      candidate_name: r.candidate_name,
+      candidate_email: r.candidate_email || '',
+      candidate_phone: r.candidate_phone || '',
+      source: ['Referral', 'Careers Page'].includes(r.source) ? 'Direct' : (r.source || 'Direct'),
+      notes: `Added from Resume Screening — also a candidate for ${job?.title || 'another role'}`,
+      resume_file_path: r.resume_file_path,
+    });
+    setBusy(false);
+    if (error || !referral) return showToast(`Could not add: ${error?.message || 'unknown error'}`, 'error');
+    showToast(`${r.candidate_name} added to ${target.title} — screening there now`, 'success');
+    runSync(target, allCriteria[target.id], [referral], {});
+    setOtherRoles((list) => (list || []).map((o) => (o.job_id === target.id ? { ...o, inRole: true } : o)));
+    loadCandidates();
+  };
   const criteriaSet = criteriaRow && hasCriteria(criteria);
   const suggested = useMemo(() => (job ? suggestCriteriaFromJob(job) : null), [job]);
 
@@ -296,8 +387,12 @@ export default function AtsScreeningPage() {
   return (
     <>
       <Header title="Resume Screening" breadcrumb="Rank each job's candidates by how well their resume fits — then shortlist in one go"
-        actions={job && !setupMissing && (
-          <button className="btn btn-primary" onClick={() => setShowUpload(true)}><i className="fas fa-file-arrow-up" style={{ marginRight: 6 }} />Upload Resumes</button>
+        actions={!setupMissing && baseLoaded && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {canCreateRole && <button className="btn btn-outline" onClick={() => setShowRole(true)}><i className="fas fa-plus" style={{ marginRight: 6 }} />New role</button>}
+            {job && <button className="btn btn-outline" onClick={() => setShowUpload(true)}><i className="fas fa-file-arrow-up" style={{ marginRight: 6 }} />Upload Resumes</button>}
+            {job && <button className="btn btn-primary" onClick={() => setShowAdd(true)}><i className="fas fa-user-plus" style={{ marginRight: 6 }} />Add Candidate</button>}
+          </div>
         )}
       />
       <div className="page-content">
@@ -306,9 +401,11 @@ export default function AtsScreeningPage() {
         ) : jobs.length === 0 ? (
           <div className="card empty-state">
             <div className="empty-icon"><i className="fas fa-briefcase" /></div>
-            <h3>No job postings yet</h3>
-            <p>Create a job posting first, then come back to screen its candidates.</p>
-            <button className="btn btn-primary" onClick={() => navigate('/hiring')}>Go to Job Postings</button>
+            <h3>No roles yet</h3>
+            <p>Describe the role you are hiring for — title and job description — then upload resumes to screen against it.</p>
+            {canCreateRole
+              ? <button className="btn btn-primary" onClick={() => setShowRole(true)}><i className="fas fa-plus" style={{ marginRight: 6 }} />New role</button>
+              : <button className="btn btn-primary" onClick={() => navigate('/hiring')}>Go to Job Postings</button>}
           </div>
         ) : (
           <>
@@ -316,7 +413,8 @@ export default function AtsScreeningPage() {
               <select className="form-select" value={jobId} onChange={(e) => chooseJob(e.target.value)} aria-label="Job posting">
                 {jobs.map((j) => {
                   const n = candidates.filter((c) => c.job_posting_id === j.id && !TERMINAL_STAGES.includes(c.stage)).length;
-                  return <option key={j.id} value={j.id}>{j.title}{j.department ? ` · ${j.department}` : ''} — {n} active{j.status !== 'Open' ? ` (${j.status})` : ''}</option>;
+                  const lane = queue.lanes.find((l) => l.key === j.id && !l.finished);
+                  return <option key={j.id} value={j.id}>{j.title}{j.department ? ` · ${j.department}` : ''} — {n} active{j.status !== 'Open' ? ` (${j.status})` : ''}{lane ? ` · screening ${lane.done}/${lane.total}` : ''}</option>;
                 })}
               </select>
               {criteriaRow !== undefined && !setupMissing && (
@@ -374,11 +472,19 @@ export default function AtsScreeningPage() {
                   ))}
                 </div>
 
-                {progress && (
-                  <div className="ats-progress">
-                    <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
-                    Screening resumes… {progress.done} of {progress.total}
-                    <div className="ats-bar"><span style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }} /></div>
+                {queue.lanes.length > 0 && (
+                  <div className="ats-lanes" aria-live="polite">
+                    {queue.lanes.map((l) => (
+                      <button key={l.key} type="button" className={`ats-lane ${l.key === jobId ? 'current' : ''}`} onClick={() => l.key !== jobId && chooseJob(l.key)}
+                        title={l.key === jobId ? 'This role' : 'Open this role'}>
+                        {l.finished
+                          ? <i className="fas fa-circle-check" style={{ color: 'var(--success)' }} />
+                          : <div className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} />}
+                        <span className="ats-lane-name">{l.label}</span>
+                        <span>{l.finished ? 'done' : `${l.done} of ${l.total}`}{l.failed ? ` · ${l.failed} failed` : ''}</span>
+                        <div className="ats-bar"><span style={{ width: `${Math.round((l.done / Math.max(1, l.total)) * 100)}%` }} /></div>
+                      </button>
+                    ))}
                   </div>
                 )}
 
@@ -505,7 +611,7 @@ export default function AtsScreeningPage() {
 
       <AtsCriteriaModal show={showCriteria} onClose={() => setShowCriteria(false)} job={job}
         criteria={criteriaSet ? criteria : suggested || criteria} isNew={!criteriaSet}
-        onSave={handleSaveCriteria} saving={savingCriteria} />
+        onSave={handleSaveCriteria} saving={savingCriteria} aiOn={aiOn} />
 
       <AtsReportModal show={!!report} onClose={closeReport} referral={report?.r} screening={report?.state === 'pending' ? null : report?.s} criteria={criteria}
         busy={busy}
@@ -513,17 +619,26 @@ export default function AtsScreeningPage() {
         onRescreen={() => report && rescreenOne(report.r)}
         onShortlist={() => report && shortlist([report.r.id])}
         onReject={() => { if (report) { setRejectReason(DEFAULT_REJECT); setRejectIds([report.r.id]); } }}
-        onOpenPipeline={() => report && navigate(`/recruitment-pipeline?candidate=${report.r.id}`)} />
+        onOpenPipeline={() => report && navigate(`/recruitment-pipeline?candidate=${report.r.id}`)}
+        otherRoles={otherRoles} onAddToRole={addToRole} />
 
       <AtsBulkUploadModal show={showUpload} onClose={() => setShowUpload(false)} tenantId={tenant?.id} profileId={profile?.id}
-        job={job} existing={jobCandidates} criteria={criteria}
-        onDone={async (n) => {
-          showToast(`${n} candidate${n === 1 ? '' : 's'} added and screened`, 'success');
-          const [cands, { data: rowsNow }] = await Promise.all([loadCandidates(), listScreenings(jobId)]);
-          const map = Object.fromEntries((rowsNow || []).map((x) => [x.referral_id, x]));
-          setScreenings(map);
-          runSync(criteria, cands.filter((c) => c.job_posting_id === jobId), map);
+        job={job} jobs={jobs} candidates={candidates} useAi={aiOn}
+        criteriaByJob={{ ...allCriteria, ...(job && criteriaSet ? { [job.id]: criteria } : {}) }} />
+
+      <AtsAddCandidateModal show={showAdd} onClose={() => setShowAdd(false)} tenantId={tenant?.id} profileId={profile?.id}
+        job={job} jobs={jobs} candidates={candidates} useAi={aiOn}
+        criteriaByJob={{ ...allCriteria, ...(job && criteriaSet ? { [job.id]: criteria } : {}) }}
+        onSetCriteria={(id) => { setShowAdd(false); if (id !== jobId) chooseJob(id); setTimeout(() => setShowCriteria(true), 300); }}
+        onOpenReport={(forJob, referralId) => {
+          // Same as the Pipeline's deep link: the report opens once the new candidate has loaded.
+          setShowAdd(false);
+          setJobId(forJob);
+          setParams({ job: forJob, candidate: referralId }, { replace: true });
+          loadCandidates();
         }} />
+
+      <AtsRoleModal show={showRole} onClose={() => setShowRole(false)} tenantId={tenant?.id} profileId={profile?.id} onCreated={onRoleCreated} />
 
       <Modal show={!!rejectIds} onClose={() => setRejectIds(null)} title={`Reject ${rejectIds?.length || 0} candidate${rejectIds?.length === 1 ? '' : 's'}`} width="480px"
         footer={<>

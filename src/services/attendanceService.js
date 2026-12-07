@@ -6,6 +6,7 @@ import { isFeatureEnabledForOutlet } from './featureService';
 import { getApprovedWfhForDate } from './wfhService';
 import { notifyProfiles, notifyRoles, withHrRole, getRequesterLabel } from './notificationService';
 import { l1RequestRegularize } from './l1Service';
+import { attachWorkflows, actOnWorkflow, isRoutedByWorkflow } from './workflowService';
 
 /** Full month attendance (with punches) for one employee — used in calendar views. */
 export async function fetchMyMonthAttendance(profileId, year, month) {
@@ -604,7 +605,9 @@ export async function submitRegularizeRequest(tenantId, profileId, { date, clock
   if (tenantSettings.asL1) {
     const { data, error } = await l1RequestRegularize({ profile_id: profileId, date, clockInTime, clockOutTime, reason });
     if (error || !data) return { data, error: error || new Error('Request was not saved.') };
-    await notifyRegularizeSubmitted(tenantId, profileId, data, date, data.required_approver_role);
+    if (!(await routedByWorkflow(data))) {
+      await notifyRegularizeSubmitted(tenantId, profileId, data, date, data.required_approver_role);
+    }
     return { data, error: null, tier: data.required_approver_role };
   }
 
@@ -679,9 +682,21 @@ export async function submitRegularizeRequest(tenantId, profileId, { date, clock
     await incrementSelfCount(tenantId, profileId);
   }
 
-  if (!error && data?.id) await notifyRegularizeSubmitted(tenantId, profileId, data, date, actualTier);
+  if (!error && data?.id && !(await routedByWorkflow(data))) {
+    await notifyRegularizeSubmitted(tenantId, profileId, data, date, actualTier);
+  }
 
   return { data, error, tier: actualTier };
+}
+
+/**
+ * Did the approval workflow engine pick this request up? Then the engine has
+ * already told the first step's approvers, and the role-wide "new request"
+ * notice would only reach people who can't act on it.
+ */
+async function routedByWorkflow(request) {
+  if (!request?.id || request.status !== 'Pending') return false;
+  return isRoutedByWorkflow('regularize', request.id);
 }
 
 /** The approver role(s) + HR hear about a new regularize request (the DB trims Raniwala copies to the employee's own line). */
@@ -736,7 +751,9 @@ export async function listRegularizeRequests(tenantId) {
     .eq('tenant_id', tenantId)
     .order('created_at', { ascending: false });
 
-  return { data: data || [], error };
+  // Each row gets `workflow`: its approval route when the company uses the
+  // workflow engine, else null (and everything below works as before).
+  return { data: error ? [] : await attachWorkflows('regularize', data || []), error };
 }
 
 /** Employee: list their own regularization requests */
@@ -747,7 +764,7 @@ export async function listMyRegularizeRequests(profileId) {
     .eq('profile_id', profileId)
     .order('created_at', { ascending: false })
     .limit(20);
-  return { data: data || [], error };
+  return { data: error ? [] : await attachWorkflows('regularize', data || []), error };
 }
 
 /**
@@ -756,6 +773,14 @@ export async function listMyRegularizeRequests(profileId) {
  * When manager approves, increments that employee's manager quota.
  */
 export async function approveRegularizeRequest(request, reviewerId, reviewerRole = 'admin') {
+  // In an approval workflow: approve the current step. The engine moves it on,
+  // and on the last step marks it Approved (which applies the day) and tells
+  // the employee. Returns workflowStatus 'pending' when it went to a next step.
+  if (request?.workflow?.status === 'pending') {
+    const { status, error } = await actOnWorkflow(request.workflow.id, true);
+    return { error, workflowStatus: status };
+  }
+
   // Claim the request first (only if still Pending) — otherwise a double-click, or two
   // reviewers acting at once, would re-apply the attendance change a second time.
   const reviewedAt = new Date().toISOString();
@@ -804,8 +829,16 @@ export async function updateRegularizeRequestTimes(requestId, clockInTime, clock
   return { error: null };
 }
 
-/** Reject a regularization request */
-export async function rejectRegularizeRequest(requestId, reviewerId) {
+/**
+ * Reject a regularization request. Pass the request's `workflow` when it has
+ * one: the rejection then goes through the engine (which also notifies).
+ */
+export async function rejectRegularizeRequest(requestId, reviewerId, workflow = null, comment = null) {
+  if (workflow?.status === 'pending') {
+    const { status, error } = await actOnWorkflow(workflow.id, false, comment);
+    return { error, workflowStatus: status };
+  }
+
   // Fetched purely to notify the requester below — the update itself only needs the id.
   const { data: req } = await supabase
     .from('regularize_requests')

@@ -1,32 +1,73 @@
 import { useEffect, useState } from 'react';
 import Modal from '@/components/Modal';
+import { showToast } from '@/components/Toast';
 import ChipInput from './ChipInput';
 import { SKILL_NAMES } from '@/lib/ats/skillLibrary';
 import {
-  EDUCATION_LEVELS, DEFAULT_WEIGHTS, WEIGHT_LABELS, normalizeCriteria, suggestCriteriaFromJob, hasCriteria,
+  EDUCATION_LEVELS, DEFAULT_WEIGHTS, WEIGHT_LABELS, normalizeCriteria, suggestCriteriaFromJob, suggestCriteriaFromText, hasCriteria,
 } from '@/lib/ats/atsEngine';
+import { aiReadJob } from '@/services/atsService';
 
 const toInput = (n) => (n === null || n === undefined ? '' : String(n));
+const union = (a, b) => [...new Map([...a, ...b].map((s) => [s.toLowerCase(), s])).values()];
+
+/** Keeps HR's own rule choices when the "what the job needs" part is refilled. */
+const keepRules = (d, s) => normalizeCriteria({ ...d, ...s, knockouts: d.knockouts, shortlist_score: d.shortlist_score, weights: d.weights });
 
 /** Screening criteria for one job: what a good resume for it contains, and how much each part counts. */
-export default function AtsCriteriaModal({ show, onClose, job, criteria, isNew, onSave, saving }) {
+export default function AtsCriteriaModal({ show, onClose, job, criteria, isNew, onSave, saving, aiOn = false }) {
   const [draft, setDraft] = useState(() => normalizeCriteria(criteria));
   const [showWeights, setShowWeights] = useState(false);
+  const [showPaste, setShowPaste] = useState(false);
+  const [jdText, setJdText] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
 
   useEffect(() => {
-    if (show) { setDraft(normalizeCriteria(criteria)); setShowWeights(false); }
-  }, [show, criteria]);
+    if (show) {
+      const c = normalizeCriteria(criteria);
+      setDraft(c.role_title ? c : { ...c, role_title: job?.title || '' });
+      setShowWeights(false);
+      setShowPaste(false);
+      setJdText('');
+    }
+  }, [show, criteria, job]);
 
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
-  const fillFromJob = () => {
-    const s = suggestCriteriaFromJob(job);
-    setDraft((d) => normalizeCriteria({ ...d, ...s, knockouts: d.knockouts, shortlist_score: d.shortlist_score, weights: d.weights }));
+  const fillFromJob = () => setDraft((d) => keepRules(d, { ...suggestCriteriaFromJob(job), role_title: d.role_title || job?.title || '' }));
+  const fillFromText = () => {
+    if (!jdText.trim()) return showToast('Paste the job description first', 'error');
+    const s = suggestCriteriaFromText(jdText, draft.role_title || job?.title || '');
+    if (!hasCriteria(s)) return showToast('No skills, experience or education found in that text — add them by hand', 'error');
+    setDraft((d) => keepRules(d, s));
+    showToast('Criteria filled from the description — check them before saving', 'success');
   };
+
+  // AI reads the pasted text (or the posting) and its answer is merged with the rules' reading.
+  const fillWithAi = async () => {
+    const text = jdText.trim() || [job?.description, job?.responsibilities, job?.requirements, job?.experience_required && `Experience: ${job.experience_required}`, job?.location && `Location: ${job.location}`].filter(Boolean).join('\n');
+    if (!text.trim()) return showToast('Paste the job description first', 'error');
+    setAiBusy(true);
+    const { data, error } = await aiReadJob(text, draft.role_title || job?.title || '');
+    setAiBusy(false);
+    if (error || !data) return showToast(`AI could not read it: ${error || 'no answer'}`, 'error');
+    const rules = jdText.trim() ? suggestCriteriaFromText(jdText, draft.role_title || job?.title || '') : suggestCriteriaFromJob(job);
+    setDraft((d) => keepRules(d, {
+      role_title: d.role_title || data.role_title || job?.title || '',
+      must_have: union(data.must_have || [], rules.must_have).slice(0, 12),
+      nice_to_have: union(data.nice_to_have || [], rules.nice_to_have).filter((x) => !(data.must_have || []).some((m) => m.toLowerCase() === x.toLowerCase())).slice(0, 12),
+      min_experience: data.min_experience ?? rules.min_experience,
+      max_experience: data.max_experience ?? rules.max_experience,
+      education: data.education && data.education !== 'Any' ? data.education : rules.education,
+      locations: data.locations?.length ? data.locations : rules.locations,
+    }));
+    showToast('Criteria filled by AI — check them before saving', 'success');
+  };
+
   const totalWeight = Object.values(draft.weights).reduce((t, w) => t + (Number(w) || 0), 0);
   const ready = hasCriteria(draft);
 
   return (
-    <Modal show={show} onClose={onClose} title={`Screening criteria — ${job?.title || ''}`} width="640px"
+    <Modal show={show} onClose={onClose} title={`Screening criteria — ${job?.title || ''}`} width="660px"
       footer={<>
         <button className="btn btn-outline" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={saving || !ready} onClick={() => onSave(normalizeCriteria(draft))}>
@@ -37,12 +78,47 @@ export default function AtsCriteriaModal({ show, onClose, job, criteria, isNew, 
       <div className="ats-criteria-intro">
         <div>
           {isNew
-            ? 'Filled in from the job description — check it, then save to rank every candidate for this job.'
-            : 'Every candidate for this job is re-scored when you save.'}
+            ? 'Describe the role first: filled in from the job description — check it, then save to rank every candidate for this role.'
+            : 'Every candidate for this role is re-scored when you save.'}
         </div>
-        <button type="button" className="btn btn-outline btn-sm" onClick={fillFromJob}>
-          <i className="fas fa-wand-magic-sparkles" style={{ marginRight: 6 }} />Fill from job description
-        </button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={fillFromJob}>
+            <i className="fas fa-wand-magic-sparkles" style={{ marginRight: 6 }} />From the job posting
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowPaste((v) => !v)}>
+            <i className="fas fa-paste" style={{ marginRight: 6 }} />Paste a job description
+          </button>
+        </div>
+      </div>
+
+      {showPaste && (
+        <div className="form-group">
+          <label className="form-label">Job description</label>
+          <textarea className="form-input" rows={7} value={jdText} onChange={(e) => setJdText(e.target.value)}
+            placeholder={'Paste the full JD — a Naukri / LinkedIn ad, the client\'s brief, a WhatsApp message.\nRequirement lines become must-haves; "Experience: 2-4 years" and "Location: Jaipur" lines fill their fields.'} />
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={fillFromText}>Read description</button>
+            {aiOn && (
+              <button type="button" className="btn btn-outline btn-sm" disabled={aiBusy} onClick={fillWithAi}>
+                <i className={`fas ${aiBusy ? 'fa-spinner fa-spin' : 'fa-robot'}`} style={{ marginRight: 6 }} />{aiBusy ? 'Reading…' : 'Read with AI'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {!showPaste && aiOn && (
+        <div style={{ marginBottom: 12 }}>
+          <button type="button" className="ats-link" disabled={aiBusy} onClick={fillWithAi}>
+            <i className={`fas ${aiBusy ? 'fa-spinner fa-spin' : 'fa-robot'}`} style={{ marginRight: 6 }} />{aiBusy ? 'AI is reading the job posting…' : 'Let AI read the job posting'}
+          </button>
+        </div>
+      )}
+
+      <div className="form-group">
+        <label className="form-label">Job title to look for</label>
+        <input className="form-input" value={draft.role_title} maxLength={120} placeholder="e.g. Accountant"
+          onChange={(e) => set({ role_title: e.target.value })} />
+        <div className="form-hint">The title in the resume's headline = full marks, mentioned elsewhere = part marks. Leave empty to skip this check.</div>
       </div>
 
       <div className="form-group">

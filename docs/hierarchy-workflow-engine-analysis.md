@@ -1,6 +1,19 @@
 # CrewCore Hierarchy, RBAC &amp; Approval Workflow Engine — Architecture Analysis
 
-Status: **pre-implementation analysis**, produced per the feature spec's explicit requirement to inspect the existing system before writing code. Nothing in this document has been implemented yet.
+Status (5 Dec 2026):
+
+| Phase | State |
+|---|---|
+| 1 — schema, RBAC functions, backfill, Org Structure page | **Live** (20260823_1–4, 20260826_1) |
+| 2 — workflow engine, pilot on Regularize | **Built, not yet applied to the live DB** — `20261205_1_approval_workflow_engine.sql`; web: Settings → Approval Workflows, route timeline on both Regularize pages. Off per company until the `approval_workflows` toggle is on **and** HR publishes a route. Tested on a local Postgres: `supabase/tests/approval_workflow_engine_local_*.sql` (39 checks). |
+| 3 — admin UI | Partly: route builder with conditions, test-a-route, versions, delegations. Not built: roles & permissions matrix, audit-log viewer. |
+| 4 — Leave / WFH / Expense / Travel on the engine | Not started (add the type to `workflow_definitions.workflow_type`, `wf_payload`, `wf_entity_label`, `wf_finalize_entity`, and the three triggers). |
+| 5 — escalation on timeout | Not started (delegation is done). |
+| 6 — retire `request_quotas` / `approval_chains` | Not started. |
+
+As built, the engine differs from §3 in small ways: step conditions live in `workflow_steps.conditions` (jsonb) instead of a `workflow_conditions` table, and resolved approvers are snapshotted per request in `workflow_instance_steps`. Phase 1's `approval_delegations` insert/delete policies were tightened (only the person or HR; a manager can no longer hand someone else's approvals to themselves).
+
+The original analysis follows.
 
 ---
 

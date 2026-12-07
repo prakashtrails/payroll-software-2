@@ -31,6 +31,7 @@ const ME_NAV_ITEM = {
     { label: 'My Onboarding', href: '/me?tab=onboarding', featureKey: 'onboarding' },
     { label: 'My Offboarding', href: '/me?tab=offboarding', featureKey: 'offboarding' },
     { label: 'My Assets', href: '/me?tab=assets', featureKey: 'assets' },
+    { label: 'My Letters', href: '/my-letters', featureKey: 'hr_letters' },
   ],
 };
 
@@ -98,6 +99,7 @@ const HR_WORKFORCE_ITEMS = [
       { label: 'Joining Forms', href: '/joining-forms', featureKey: 'joining_forms' },
       { label: 'Onboarding', href: '/onboarding', featureKey: 'onboarding' },
       { label: 'Offboarding', href: '/offboarding', featureKey: 'offboarding' },
+      { label: 'Warning Letters & PIP', href: '/hr-letters', featureKey: 'hr_letters' },
       { label: 'Grievances', href: '/grievances', featureKey: 'grievances' },
     ],
   },
@@ -132,6 +134,7 @@ const HR_SETTINGS_ITEM = {
   flyout: [
     { label: 'Leave Types', href: '/leave-types', featureKey: 'leave_setup' },
     { label: 'Approval Chains', href: '/approval-chains', featureKey: 'approval_chains' },
+    { label: 'Approval Workflows', href: '/approval-workflows', featureKey: 'approval_workflows' },
     { label: 'HR Settings', href: '/feature-settings' },
     { label: 'General Settings', href: '/settings' },
   ],

@@ -106,7 +106,7 @@ export async function listCelebrations(days = 0) {
 /** Employees with a birthday in the next `days` days (default 30), for the Home dashboard. */
 export async function listUpcomingBirthdays(days = 30) {
   const { data, error } = await listUpcomingCelebrations('birthday', days);
-  return { data: data.map(({ years, ...r }) => ({ ...r, date_of_birth: r.date })), error };
+  return { data: data.map(({ years: _years, ...r }) => ({ ...r, date_of_birth: r.date })), error };
 }
 
 /** Employees with a work anniversary (based on profiles.join_date) in the next `days` days (default 30), for the Home dashboard. */

@@ -28,6 +28,7 @@ const FEATURE_ICONS = {
   profile_verification: 'fa-id-card', careers_page: 'fa-globe', recruitment_pipeline: 'fa-filter',
   geofencing: 'fa-location-crosshairs', live_tracking: 'fa-location-dot',
   ai_assistant: 'fa-robot', ai_meetings: 'fa-microphone-lines',
+  ats_screening: 'fa-ranking-star', ats_ai: 'fa-wand-magic-sparkles',
 };
 
 const CATEGORY_META = {

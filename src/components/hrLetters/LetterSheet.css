@@ -1,0 +1,56 @@
+.hr-letter-sheet {
+  background: #fff;
+  color: #111;
+  border: 1px solid;
+  outline: 1px solid var(--border, #e5e7eb);
+  outline-offset: 5px;
+  border-radius: 2px;
+  padding: 22px 46px 18px;
+  max-width: 820px;
+  margin: 6px auto;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+.hr-letter-logo { display: block; width: 92px; margin: 0 auto 18px; }
+.hr-letter-footer { display: block; width: 290px; max-width: 70%; margin: 26px auto 0; }
+.hr-letter-body {
+  flex: 1;
+  font-family: Cambria, Georgia, 'Times New Roman', serif;
+  font-size: 14px;
+  line-height: 1.55;
+  outline: none;
+}
+.hr-letter-body.is-editing {
+  background: #fffdf3;
+  box-shadow: 0 0 0 2px #f2c94c;
+  border-radius: 4px;
+  padding: 6px;
+  margin: -6px;
+  cursor: text;
+}
+.hr-letter-body h1, .hr-letter-body h2, .hr-letter-body h3 { margin: 0 0 12px; font-size: 17px; }
+.hr-letter-body p { margin: 0 0 9px; }
+.hr-letter-body ul, .hr-letter-body ol { margin: 0 0 9px; padding-left: 24px; }
+.hr-letter-body li { margin-bottom: 3px; }
+.hr-letter-body table td, .hr-letter-body table th { vertical-align: top; }
+.hr-letter-body hr { border: 0; border-top: 1px dashed #bbb; margin: 18px 0; }
+
+.hr-letter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  background: var(--bg-secondary, #f8f9fb);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+@media (max-width: 640px) {
+  .hr-letter-sheet { padding: 16px 18px; }
+}

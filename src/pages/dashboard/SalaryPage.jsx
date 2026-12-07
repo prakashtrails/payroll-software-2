@@ -141,10 +141,6 @@ export default function SalaryStructurePage() {
 
   const previewSalary = calcSalary(30000, components, tenant?.work_days || 30, tenant?.work_days || 30);
 
-  // Validate that earning % components roughly cover CTC
-  const earningPct = components
-    .filter(c => c.category === 'earning' && c.calc_type === 'percent_ctc')
-    .reduce((sum, c) => sum + (parseFloat(c.percent) || 0), 0);
   const hasFixedEarnings = components.some(c => c.category === 'earning' && c.calc_type === 'fixed');
   const earningCoverage  = Math.round((previewSalary.totalEarning / 30000) * 100); // % of sample CTC covered
 

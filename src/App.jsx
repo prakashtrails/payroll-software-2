@@ -38,6 +38,7 @@ import VerificationRequestsPage from './pages/dashboard/VerificationRequestsPage
 import SpecialRequestsPage from './pages/dashboard/SpecialRequestsPage';
 import EmployeeCalendarPage from './pages/dashboard/EmployeeCalendarPage';
 import LowAttendancePage from './pages/dashboard/LowAttendancePage';
+import HrLettersPage from './pages/dashboard/HrLettersPage';
 import LiveTrackingPage from './pages/dashboard/LiveTrackingPage';
 import MasterReportPage from './pages/dashboard/MasterReportPage';
 import GroupDashboardPage from './pages/dashboard/GroupDashboardPage';
@@ -80,6 +81,7 @@ import ErpPage from './pages/ErpPage';
 import ExpenseClaimsPage from './pages/dashboard/ExpenseClaimsPage';
 import TravelRequestsPage from './pages/dashboard/TravelRequestsPage';
 import ApprovalChainsPage from './pages/dashboard/ApprovalChainsPage';
+import ApprovalWorkflowsPage from './pages/dashboard/ApprovalWorkflowsPage';
 import OrgHierarchyPage from './pages/dashboard/OrgHierarchyPage';
 import FinancialSummaryPage from './pages/dashboard/FinancialSummaryPage';
 
@@ -91,6 +93,7 @@ import EmployeeDashboard from './pages/employee/DashboardPage';
 import MyAttendancePage from './pages/employee/MyAttendancePage';
 import MyLeavesPage from './pages/employee/MyLeavesPage';
 import MyPayslipsPage from './pages/employee/MyPayslipsPage';
+import MyLettersPage from './pages/employee/MyLettersPage';
 import TaxDeclarationPage from './pages/employee/TaxDeclarationPage';
 import MySpecialRequestsPage from './pages/employee/MySpecialRequestsPage';
 import MyRegularizeRequestsPage from './pages/employee/MyRegularizeRequestsPage';
@@ -210,10 +213,12 @@ export default function App() {
         <Route path="/special-requests" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="special_requests"><SpecialRequestsPage /></PrivateRoute>} />
         <Route path="/employee-calendar" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="employee_calendar"><EmployeeCalendarPage /></PrivateRoute>} />
         <Route path="/low-attendance" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="employee_calendar"><LowAttendancePage /></PrivateRoute>} />
+        <Route path="/hr-letters" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="hr_letters"><HrLettersPage /></PrivateRoute>} />
         <Route path="/live-tracking" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="live_tracking"><LiveTrackingPage /></PrivateRoute>} />
         <Route path="/master-report" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="master_report"><MasterReportPage /></PrivateRoute>} />
         <Route path="/settings" element={<PrivateRoute settings allowedRoles={['admin', 'superadmin']}><SettingsPage /></PrivateRoute>} />
         <Route path="/approval-chains" element={<PrivateRoute settings allowedRoles={['admin', 'superadmin']} featureKey="approval_chains"><ApprovalChainsPage /></PrivateRoute>} />
+        <Route path="/approval-workflows" element={<PrivateRoute settings allowedRoles={['admin', 'superadmin']} featureKey="approval_workflows"><ApprovalWorkflowsPage /></PrivateRoute>} />
         <Route path="/org-structure" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="org_hierarchy"><OrgHierarchyPage /></PrivateRoute>} />
         <Route path="/punch-approvals" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="attendance"><PunchApprovalsPage /></PrivateRoute>} />
         <Route path="/regularize" element={<PrivateRoute allowedRoles={['admin', 'superadmin']} featureKey="regularize_attendance"><RegularizeAttendancePage /></PrivateRoute>} />
@@ -262,6 +267,7 @@ export default function App() {
         {/* L1 SPOC: the people HR put in this user's care (empty list for everyone else). */}
         <Route path="/l1-employees" element={<PrivateRoute allowedRoles={['employee', 'admin', 'manager', 'hod', 'management']}><L1EmployeesPage /></PrivateRoute>} />
         <Route path="/my-wfh" element={<PrivateRoute allowedRoles={SELF_ROLES} featureKey="wfh_requests"><MyWfhRequestsPage /></PrivateRoute>} />
+        <Route path="/my-letters" element={<PrivateRoute allowedRoles={SELF_ROLES} featureKey="hr_letters"><MyLettersPage /></PrivateRoute>} />
         <Route path="/my-payslips" element={<PrivateRoute payroll allowedRoles={SELF_ROLES} featureKey="payslips"><MyPayslipsPage /></PrivateRoute>} />
         <Route path="/my-tax-declaration" element={<PrivateRoute payroll allowedRoles={SELF_ROLES} featureKey="tax_declaration"><TaxDeclarationPage /></PrivateRoute>} />
 

@@ -9,6 +9,8 @@ import { submitRegularizeRequest, listMyRegularizeRequests } from '@/services/at
 import { fetchMyQuota, SELF_LIMIT } from '@/services/requestQuotaService';
 import { todayStr, fmtTime12, fullName, regularizeMinDate, regularizeWindowLabel, isRaniwalaTenant } from '@/lib/helpers';
 import RegularizeHoursSummary from '@/components/RegularizeHoursSummary';
+import ApprovalTimeline from '@/components/ApprovalTimeline';
+import { workflowProgressLabel, waitingFor } from '@/lib/workflow';
 import { regularizeShiftRulesOn, fetchEmployeeShift, checkRegularizeTimes, cappedReasonNote, splitRegularizeReason } from '@/lib/regularizeHours';
 
 const STATUS_BADGE = {
@@ -27,6 +29,7 @@ export function RegularizeContent({ member = null, openFor = null } = {}) {
   const [loading,   setLoading]   = useState(true);
   const [filter,    setFilter]    = useState('Pending');
   const [showModal, setShowModal] = useState(false);
+  const [routeReq, setRouteReq] = useState(null); // request whose approval route is open
   const [submitting, setSubmitting] = useState(false);
   const [quota, setQuota] = useState(null);
   const [form, setForm] = useState({
@@ -231,6 +234,16 @@ export function RegularizeContent({ member = null, openFor = null } = {}) {
                         <span className={`badge ${STATUS_BADGE[req.status] || 'badge-secondary'}`}>
                           {req.status}
                         </span>
+                        {req.workflow && (
+                          <div style={{ fontSize: 11, marginTop: 4, color: 'var(--text-secondary)' }}>
+                            {workflowProgressLabel(req.workflow) && (
+                              <div title={`Waiting for ${waitingFor(req.workflow)}`}>{workflowProgressLabel(req.workflow)}</div>
+                            )}
+                            <button type="button" style={{ fontSize: 11, padding: 0, background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }} onClick={() => setRouteReq(req)}>
+                              <i className="fas fa-route" style={{ marginRight: 4 }} />Route
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                         {new Date(req.created_at).toLocaleDateString('en-IN', {
@@ -245,6 +258,10 @@ export function RegularizeContent({ member = null, openFor = null } = {}) {
           </div>
         )}
       </div>
+
+      <Modal show={!!routeReq} onClose={() => setRouteReq(null)} title="Approval route" width="440px">
+        {routeReq && <ApprovalTimeline workflow={routeReq.workflow} />}
+      </Modal>
 
       <Modal
         show={showModal}

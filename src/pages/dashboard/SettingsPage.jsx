@@ -23,7 +23,6 @@ import {
   updateHoliday,
   updateHolidayStatus,
   deleteHoliday,
-  importHolidays,
   initializeMajorHolidays,
   updateOutlet,
   resolveAttendanceSettings,
@@ -117,14 +116,6 @@ export default function SettingsPage() {
     if (!tenant) return;
     fetchHolidays();
   }, [tenant, fetchHolidays]);
-
-  const majorIndianHolidays = [
-    { name: 'Republic Day', holiday_date: `${new Date().getFullYear()}-01-26`, description: 'National holiday' },
-    { name: 'Labour Day', holiday_date: `${new Date().getFullYear()}-05-01`, description: 'International Workers’ Day' },
-    { name: 'Independence Day', holiday_date: `${new Date().getFullYear()}-08-15`, description: 'National holiday' },
-    { name: 'Gandhi Jayanti', holiday_date: `${new Date().getFullYear()}-10-02`, description: 'National holiday' },
-    { name: 'Christmas Day', holiday_date: `${new Date().getFullYear()}-12-25`, description: 'Major festival' },
-  ];
 
   const importMajorIndianHolidays = async () => {
     if (!tenant) return;
