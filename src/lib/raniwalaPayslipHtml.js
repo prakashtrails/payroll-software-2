@@ -92,6 +92,12 @@ function partsActual(parts, r) {
  * or remarks), the actual-gross deduction is "Adj", and a PF / ESIC / Adj that
  * is 0 or not applicable reads "NA". 29 Oct 2026: the last remarks (net
  * formula, contribution note, retention note) are off the slip too.
+ *
+ * 8 Dec 2026: the one exception is HR's own remark for the month
+ * (breakdown.raniwala.remark, the ARREAR REMARK of HR's final salary sheet,
+ * e.g. "Oct Increment Arrear: Oct increment arrear"). When a slip carries
+ * one it is printed in a Remarks box under the net pay; slips without one are
+ * unchanged.
  */
 export function raniwalaSlipModel({ slip, breakdown, ctc = null, increment = null, leave = null }) {
   const r = breakdown.raniwala || {};
@@ -161,6 +167,7 @@ export function raniwalaSlipModel({ slip, breakdown, ctc = null, increment = nul
       } : null,
     },
     leave: leave?.rows?.length ? { asOf: fmtYmd(leave.asOf), rows: leave.rows } : null,
+    remark: typeof r.remark === 'string' && r.remark.trim() ? r.remark.trim() : null,
   };
 }
 
@@ -196,6 +203,7 @@ export const RANIWALA_SLIP_CSS = `.rw-slip{max-width:780px;margin:0 auto;padding
 .rw-net{margin-bottom:14px;padding:9px 10px;border:1px solid #000;background:#f2f2f2;text-align:center;font-size:14px}
 .rw-net b{font-size:16px;font-variant-numeric:tabular-nums}
 .rw-words{font-size:12px}
+.rw-rmk{padding:6px 10px;white-space:pre-line;overflow-wrap:anywhere}
 .rw-cap{font-weight:700;margin:0 0 4px}
 .rw-tbl-wrap{margin-bottom:14px;overflow-x:auto}
 .rw-tbl{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
@@ -267,6 +275,7 @@ function slipBody(m, { monthText, assetBase = '', show = rupees, mask = false })
       <table class="rw-amt rw-total">${cols(1)}<tr><td>Total Deductions</td><td>${show(m.totalDeductions)}</td></tr></table>
     </div>
     <div class="rw-net">Total Net Payable <b>${show(m.net)}</b>${mask ? '' : ` <span class="rw-words">(${e(m.netWords)})</span>`}</div>
+    ${m.remark ? `<div class="rw-box"><div class="rw-sec">Remarks</div><div class="rw-rmk">${e(m.remark)}</div></div>` : ''}
     ${m.parts.length ? `<div class="rw-cap">Salary Breakup</div><div class="rw-tbl-wrap"><table class="rw-tbl">
       <tr><th>Period</th><th>Days</th>${m.partsGrossDiffer ? '<th>Monthly Gross</th>' : ''}<th>Basic</th><th>HRA</th><th>PF</th><th>ESIC</th>${m.partsHaveDiff ? `<th>${SLIP_ADJ}</th>` : ''}</tr>
       ${m.parts.map((p) => `<tr><td>${e(p.label)}</td><td>${e(p.paidDays)}</td>

@@ -17,6 +17,7 @@ import RegularizeExtensionNotice from '@/components/RegularizeExtensionNotice';
 import { useOnAttendanceChanged } from '@/lib/attendanceEvents';
 import RegularizeHoursSummary from '@/components/RegularizeHoursSummary';
 import { regularizeShiftRulesOn, fetchEmployeeShift, checkRegularizeTimes, cappedReasonNote } from '@/lib/regularizeHours';
+import TimeInput12 from '@/components/TimeInput12';
 
 const REQ_COLOR = { Approved: 'var(--success)', Rejected: 'var(--danger)', Pending: 'var(--warning)' };
 
@@ -596,13 +597,13 @@ export function AttendanceContent({ employee = null, readOnly = false, initialMo
         <div className="form-row">
           <div className="form-group">
             <label className="form-label">Correct Clock-In Time *</label>
-            <input type="time" className="form-input" value={reqForm.clockInTime}
-              onChange={e => setReqForm({ ...reqForm, clockInTime: e.target.value })} />
+            <TimeInput12 value={reqForm.clockInTime}
+              onChange={v => setReqForm({ ...reqForm, clockInTime: v })} />
           </div>
           <div className="form-group">
             <label className="form-label">Correct Clock-Out Time *</label>
-            <input type="time" className="form-input" value={reqForm.clockOutTime}
-              onChange={e => setReqForm({ ...reqForm, clockOutTime: e.target.value })} />
+            <TimeInput12 value={reqForm.clockOutTime}
+              onChange={v => setReqForm({ ...reqForm, clockOutTime: v })} />
           </div>
         </div>
         {regPilot && <RegularizeHoursSummary check={regCheck} shift={regShift} />}

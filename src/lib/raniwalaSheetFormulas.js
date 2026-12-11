@@ -43,7 +43,8 @@ export function statutoryWages(d = {}) {
       esicOn: !!p.esicApplicable,
     }))
     : [{
-      basic: num(d.basic), pfEmployee: num(d.pfEmployee),
+      // Factory from Nov 2026: PF / ESIC are also on the arrears' Basic share (arrearPfBasic).
+      basic: num(d.basic) + num(d.arrearPfBasic), pfEmployee: num(d.pfEmployee),
       pfOn: d.pfOn ?? num(d.pfEmployee) > 0,
       ceilings: [RANIWALA_PF_RULES.new.basicCeiling, RANIWALA_PF_RULES.old.basicCeiling],
       esicOn: !!d.esicApplicable,
@@ -72,7 +73,8 @@ export function arrearSplit(d = {}) {
   }, { plus: 0, minus: 0 });
 }
 
-const arrearRemark = (d) => (d.arrears || []).map((a) => (a.remark ? `${a.name}: ${a.remark}` : a.name)).join('; ');
+// The slip's own remark where it has one (Factory from Nov 2026, raniwalaFactoryArrearRules).
+const arrearRemark = (d) => d.remark || (d.arrears || []).map((a) => (a.remark ? `${a.name}: ${a.remark}` : a.name)).join('; ');
 
 /** The month's cost to the company: everything earned plus the employer's PF and ESIC. */
 export const earnedCtcOf = (v) => num(v.totalEarnings) + num(v.d.pfEmployer) + num(v.d.esicEmployer);

@@ -18,6 +18,7 @@ import RegularizeHoursSummary from '@/components/RegularizeHoursSummary';
 import ApprovalTimeline from '@/components/ApprovalTimeline';
 import { canActOnWorkflow, workflowProgressLabel, waitingFor } from '@/lib/workflow';
 import { fetchPilotProfileIds, fetchShiftsForRequests, requestMinutes, fmtMins, checkRegularizeTimes, splitRegularizeReason } from '@/lib/regularizeHours';
+import TimeInput12 from '@/components/TimeInput12';
 
 export default function RegularizeAttendancePage() {
   const { profile, tenant } = useAuth();
@@ -564,13 +565,13 @@ export default function RegularizeAttendancePage() {
               <div className="form-row">
                 <div className="form-group">
                   <label className="form-label">Clock In *</label>
-                  <input type="time" className="form-input" value={editForm.clockInTime}
-                    onChange={e => setEditForm({ ...editForm, clockInTime: e.target.value })} />
+                  <TimeInput12 value={editForm.clockInTime}
+                    onChange={v => setEditForm({ ...editForm, clockInTime: v })} />
                 </div>
                 <div className="form-group">
                   <label className="form-label">Clock Out *</label>
-                  <input type="time" className="form-input" value={editForm.clockOutTime}
-                    onChange={e => setEditForm({ ...editForm, clockOutTime: e.target.value })} />
+                  <TimeInput12 value={editForm.clockOutTime}
+                    onChange={v => setEditForm({ ...editForm, clockOutTime: v })} />
                 </div>
               </div>
               {isPilotReq(editReq) && (
@@ -654,13 +655,13 @@ export default function RegularizeAttendancePage() {
             <div className="form-row">
               <div className="form-group">
                 <label className="form-label">Clock In</label>
-                <input type="time" className="form-input" value={bulkForm.clockInTime}
-                  onChange={e => setBulkForm({ ...bulkForm, clockInTime: e.target.value })} />
+                <TimeInput12 value={bulkForm.clockInTime}
+                  onChange={v => setBulkForm({ ...bulkForm, clockInTime: v })} />
               </div>
               <div className="form-group">
                 <label className="form-label">Clock Out</label>
-                <input type="time" className="form-input" value={bulkForm.clockOutTime}
-                  onChange={e => setBulkForm({ ...bulkForm, clockOutTime: e.target.value })} />
+                <TimeInput12 value={bulkForm.clockOutTime}
+                  onChange={v => setBulkForm({ ...bulkForm, clockOutTime: v })} />
               </div>
             </div>
             )}

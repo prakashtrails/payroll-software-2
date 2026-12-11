@@ -85,6 +85,10 @@ const PERFORMANCE_FLYOUT_BASE = [
   { label: 'PIP', href: '/performance/pip', featureKey: 'performance_pip' },
 ];
 
+// Attendance warning letters and PIP letters (/hr-letters, HR only): under
+// Performance for HR and HR Support, not in the other roles' menus.
+const HR_LETTERS_ITEM = { label: 'Warning Letters & PIP', href: '/hr-letters', featureKey: 'hr_letters' };
+
 // HR's Workforce section, shared by full HR and HR Support.
 const HR_WORKFORCE_ITEMS = [
   // flyout populated at render time from live outlet/group data — see injectOutletsFlyout()
@@ -99,7 +103,6 @@ const HR_WORKFORCE_ITEMS = [
       { label: 'Joining Forms', href: '/joining-forms', featureKey: 'joining_forms' },
       { label: 'Onboarding', href: '/onboarding', featureKey: 'onboarding' },
       { label: 'Offboarding', href: '/offboarding', featureKey: 'offboarding' },
-      { label: 'Warning Letters & PIP', href: '/hr-letters', featureKey: 'hr_letters' },
       { label: 'Grievances', href: '/grievances', featureKey: 'grievances' },
     ],
   },
@@ -184,7 +187,7 @@ const NAV_CONFIG = {
       items: [
         {
           label: 'Performance', icon: 'fa-trophy', href: '/performance',
-          flyout: [...PERFORMANCE_FLYOUT_BASE, { label: 'Training & Skills', href: '/training', featureKey: 'training' }],
+          flyout: [...PERFORMANCE_FLYOUT_BASE, HR_LETTERS_ITEM, { label: 'Training & Skills', href: '/training', featureKey: 'training' }],
         },
       ],
     },
@@ -232,6 +235,10 @@ const NAV_CONFIG = {
   hrSupport: [
     { title: 'Overview', items: [HOME_NAV_ITEM] },
     { title: 'Workforce', items: HR_WORKFORCE_ITEMS },
+    {
+      title: 'Growth',
+      items: [{ label: 'Performance', icon: 'fa-trophy', href: '/hr-letters', flyout: [HR_LETTERS_ITEM] }],
+    },
     {
       title: 'Company',
       items: [

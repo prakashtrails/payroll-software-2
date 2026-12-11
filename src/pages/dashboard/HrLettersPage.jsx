@@ -11,10 +11,13 @@ import {
   listIssuedLetters, issueLetters, emailLetters,
 } from '@/services/hrLetterService';
 import { fetchTenantAttendanceInRange } from '@/services/attendanceService';
+import { api, ApiError } from '@/crew/lib/api';
+import { fmtNum, monthLabel } from '@/crew/lib/kpis';
 import {
   LETTER_TYPES, LETTER_TYPE_KEYS, LETTER_FIELDS, DEFAULT_TEMPLATES, letterheadFor, letterCompanyName,
   renderLetter, buildLetterFields, validateBatch, summarizeAttendance, attendanceDetailsHtml,
   pipEndDate, addDays, isRealEmail, letterSubject, unknownPlaceholders, sanitizeLetterHtml, fmtLetterDate,
+  concernLines as concernLinesOf,
 } from '@/lib/hrLetters';
 import { fullName, todayStr, isRaniwalaTenant, isRaniwalaNonPayrollLogin } from '@/lib/helpers';
 
@@ -32,6 +35,21 @@ function lastMonthRange() {
   const last = new Date(now.getFullYear(), now.getMonth(), 0);
   const s = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   return [s(first), s(last)];
+}
+
+const HEALTH_COLOR = { green: 'var(--success)', amber: 'var(--warning, #f59e0b)', red: 'var(--danger)' };
+
+/** One KPI as a line of the PIP's "Areas of Improvement" (and so a PIP goal). */
+function kpiConcernLine(row, period) {
+  const k = row.kpi;
+  const unit = k.unit || '';
+  const actual = row.entry?.notApplicable ? null : row.entry?.actual ?? null;
+  if (row.achievement == null) {
+    return actual == null
+      ? `${k.title} (${k.key}) — no result reported for ${monthLabel(period)}${row.target != null ? ` against a target of ${fmtNum(row.target, unit)}` : ''}`
+      : `${k.title} (${k.key}) — ${fmtNum(actual, unit)} in ${monthLabel(period)}`;
+  }
+  return `${k.title} (${k.key}) — ${Math.round(row.achievement)}% of target in ${monthLabel(period)} (${fmtNum(actual, unit)} against ${fmtNum(row.target, unit)})`;
 }
 
 const signatoryKey = (tenantId) => `hrLetters.signatory.${tenantId}`;
@@ -134,12 +152,21 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
   const [fetchingAtt, setFetchingAtt] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const [emailProgress, setEmailProgress] = useState(null); // [done, total] while PDFs are made and emailed
+  const [kpiPeriod, setKpiPeriod] = useState(() => lastFrom.slice(0, 7));
+  const [kpi, setKpi] = useState({ loading: false, rows: [], error: null, period: null });
 
   const byId = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
+  const managerOf = useCallback((e) => byId.get(e.manager_id || e.hod_id) || null, [byId]);
   const managerName = useCallback((e) => {
-    const m = byId.get(e.manager_id) || byId.get(e.hod_id);
+    const m = managerOf(e);
     return m ? fullName(m) : '';
-  }, [byId]);
+  }, [managerOf]);
+  /** The reporting manager the email is cc'd to (or sent to, when the employee has no email). */
+  const ccOf = useCallback((e) => {
+    const m = managerOf(e);
+    return m && isRealEmail(m.email) && String(m.email).toLowerCase() !== String(isRealEmail(e.email) ? e.email : '').toLowerCase() ? m : null;
+  }, [managerOf]);
 
   // Who HR can write to: active staff, this outlet, not HR's own logins.
   const candidates = useMemo(() => employees.filter((e) => e.id !== profile.id
@@ -183,6 +210,46 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
       return next;
     });
   }, [tenant.id, common.period_from, common.period_to, chosen]);
+
+  // PIP: each chosen employee's own KPIs for a month, so HR can see where
+  // the concern is and add a KPI to the letter's areas of improvement.
+  const chosenKey = chosen.map((e) => e.id).join(',');
+  useEffect(() => {
+    if (step !== 1 || type !== 'pip' || !chosenKey || !kpiPeriod) return undefined;
+    let cancelled = false;
+    setKpi((k) => ({ ...k, loading: true, error: null }));
+    api('/pms/kpi-register', { query: { period: kpiPeriod, scope: 'all' } })
+      .then((res) => {
+        if (cancelled) return;
+        const ids = new Set(chosenKey.split(','));
+        const rows = (res?.rows || []).filter((r) => r.due && r.kpi.level === 'individual' && ids.has(r.kpi.owner?.employeeId));
+        setKpi({ loading: false, rows, error: null, period: kpiPeriod });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const off = err instanceof ApiError && err.code === 'FEATURE_DISABLED';
+        setKpi({ loading: false, rows: [], error: off ? 'KPIs (Performance) are switched off for this company.' : (err?.message || 'Could not load KPIs'), period: kpiPeriod });
+      });
+    return () => { cancelled = true; };
+  }, [step, type, chosenKey, kpiPeriod]);
+
+  const kpisBy = useMemo(() => {
+    const m = new Map();
+    for (const r of kpi.rows) {
+      const id = r.kpi.owner.employeeId;
+      if (!m.has(id)) m.set(id, []);
+      m.get(id).push(r);
+    }
+    // Worst first: below-target KPIs on top, then ones with no result.
+    for (const list of m.values()) list.sort((a, b) => (a.achievement ?? 1e9) - (b.achievement ?? 1e9));
+    return m;
+  }, [kpi.rows]);
+
+  const addConcern = (empId, line) => setOwn((o) => {
+    const cur = o[empId]?.concerns || '';
+    if (concernLinesOf(cur).includes(line)) return o;
+    return { ...o, [empId]: { ...o[empId], concerns: cur.trim() ? `${cur.replace(/\s+$/, '')}\n${line}` : line } };
+  });
 
   const fieldsFor = useCallback((e) => buildLetterFields({
     type, emp: e, managerName: managerName(e), companyName, common, own: own[e.id] || {},
@@ -235,18 +302,27 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
       const res = await issueLetters({
         tenantId: tenant.id, issuedBy: profile.id, letterType: type, subject: subjectFor(type),
         letterhead, common, letters,
+        onEmailProgress: (done, total) => setEmailProgress([done, total]),
       });
-      if (res.error) { showToast('Letters were not issued: ' + res.error.message, 'error'); return; }
+      if (res.error) {
+        showToast('Letters were not issued: ' + res.error.message + (res.pipErrors.length ? ' — ' + res.pipErrors.join('; ') : ''), 'error');
+        return;
+      }
       const n = res.letters.length;
       showToast(`${n} letter${n === 1 ? '' : 's'} issued — sent to the employee's CrewCore app`, 'success');
       if (res.emailResult?.error) showToast('Email not sent: ' + res.emailResult.error + ' (resend from Issued Letters)', 'error');
       else {
-        const sent = res.emailResult.results.filter((r) => r.status === 'sent').length;
-        const failed = res.emailResult.results.filter((r) => r.status === 'failed').length;
-        if (sent) showToast(`${sent} emailed`, 'success');
+        const rs = res.emailResult.results;
+        const sent = rs.filter((r) => r.status === 'sent').length;
+        const failed = rs.filter((r) => r.status === 'failed').length;
+        const cced = rs.filter((r) => r.cc && r.status !== 'failed').length;
+        if (sent) showToast(`${sent} emailed with the PDF attached${cced ? ` — ${cced} reporting manager${cced === 1 ? '' : 's'} in copy` : ''}`, 'success');
+        else if (cced) showToast(`${cced} reporting manager${cced === 1 ? '' : 's'} emailed a copy`, 'success');
         if (failed) showToast(`${failed} email${failed === 1 ? '' : 's'} failed — see Issued Letters`, 'error');
+        if (res.emailResult.partialError) showToast('Some emails were not sent: ' + res.emailResult.partialError + ' (resend from Issued Letters)', 'error');
+        if (res.emailResult.pdfErrors) showToast(`${res.emailResult.pdfErrors} PDF${res.emailResult.pdfErrors === 1 ? '' : 's'} could not be made — emailed without the attachment`, 'error');
       }
-      if (res.pipErrors.length) showToast('PIP tracking not started for: ' + res.pipErrors.join('; '), 'error');
+      if (res.pipErrors.length) showToast('Not issued — the PIP could not be started for: ' + res.pipErrors.join('; ') + '. Issue their letters again.', 'error');
       setConfirmOpen(false);
       setSelected(new Set());
       setOwn({});
@@ -255,11 +331,13 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
       onIssued();
     } finally {
       setSending(false);
+      setEmailProgress(null);
     }
   };
 
   const preview = chosen.find((e) => e.id === previewId) || chosen[0];
   const withEmail = chosen.filter((e) => isRealEmail(e.email)).length;
+  const withCc = chosen.filter((e) => ccOf(e)).length;
   const meta = LETTER_TYPES[type];
 
   return (
@@ -375,10 +453,21 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
               </div>
               <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '0 0 8px' }}>
                 Areas of improvement for each employee — one per line. They print as the list under “1. Areas of Improvement Identified” and become the PIP's goals.
+                Each employee's KPIs for the month are shown with their result — press <strong>Add</strong> to put a KPI in the letter.
               </p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+                <label className="form-label" style={{ margin: 0 }}>KPIs for</label>
+                <input className="form-input" type="month" style={{ maxWidth: 180 }} value={kpiPeriod} onChange={(e) => e.target.value && setKpiPeriod(e.target.value)} />
+                {kpi.loading && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}><i className="fas fa-spinner fa-spin" /> Loading KPIs…</span>}
+                {kpi.error && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{kpi.error}</span>}
+              </div>
               {chosen.map((e) => (
-                <div key={e.id} className="form-group">
+                <div key={e.id} className="form-group" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
                   <label className="form-label">{fullName(e)} <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>· {e.designation || 'No designation'}</span></label>
+                  {!kpi.error && !kpi.loading && kpi.period === kpiPeriod && (
+                    <EmployeeKpis rows={kpisBy.get(e.id) || []} period={kpiPeriod} concerns={own[e.id]?.concerns || ''}
+                      onAdd={(line) => addConcern(e.id, line)} />
+                  )}
                   <textarea className="form-input" rows={3} placeholder={'e.g. Sales target not met for 3 months\nLate submission of daily reports'}
                     value={own[e.id]?.concerns || ''} onChange={(ev) => setOwnField(e.id, 'concerns', ev.target.value)} />
                 </div>
@@ -451,7 +540,8 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
             <hr style={{ border: 0, borderTop: '1px solid var(--border)', margin: '12px 0' }} />
             <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
               <div><i className="fas fa-mobile-screen" /> CrewCore app: all {chosen.length}</div>
-              <div><i className="fas fa-envelope" /> Email: {withEmail} of {chosen.length}</div>
+              <div><i className="fas fa-envelope" /> Email: {withEmail} of {chosen.length}, with the letter as a PDF</div>
+              <div><i className="fas fa-user-tie" /> Reporting manager in copy: {withCc} of {chosen.length}</div>
               <div style={{ marginTop: 4 }}>Subject: {subjectFor(type)}</div>
             </div>
             <button className="btn btn-outline" style={{ width: '100%', marginTop: 12 }} onClick={() => setStep(1)}><i className="fas fa-arrow-left" /> Back to details</button>
@@ -463,7 +553,10 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
           <div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
               <strong>{fullName(preview)}</strong>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{isRealEmail(preview.email) ? preview.email : 'No email — app only'}</span>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                {isRealEmail(preview.email) ? preview.email : 'No email — app only'}
+                {ccOf(preview) ? ` · ${isRealEmail(preview.email) ? 'cc' : 'copy to'} ${fullName(ccOf(preview))} (${ccOf(preview).email})` : managerName(preview) ? ` · ${managerName(preview)} has no email — not in copy` : ''}
+              </span>
               <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
                 {!editingLetter ? (
                   <button className="btn btn-outline btn-sm" onClick={() => setEditingLetter(true)}><i className="fas fa-pen" /> Edit this letter</button>
@@ -501,19 +594,73 @@ function IssueTab({ tenant, profile, employees, selectedOutletId, letterhead, co
         footer={<>
           <button className="btn btn-outline" onClick={() => setConfirmOpen(false)} disabled={sending}>Cancel</button>
           <button className="btn btn-primary" onClick={send} disabled={sending}>
-            <i className={`fas ${sending ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`} /> {sending ? 'Sending…' : 'Send now'}
+            <i className={`fas ${sending ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`} /> {sending ? (emailProgress ? `Emailing ${emailProgress[0]} of ${emailProgress[1]}…` : 'Sending…') : 'Send now'}
           </button>
         </>}
       >
         <p style={{ marginTop: 0 }}>{chosen.length} employee{chosen.length === 1 ? '' : 's'} will get the {meta.label}:</p>
         <ul style={{ paddingLeft: 18, lineHeight: 1.7 }}>
           <li>In their CrewCore app (notification + My Letters)</li>
-          <li>By email to {withEmail} employee{withEmail === 1 ? '' : 's'} with an email address{chosen.length - withEmail ? ` (${chosen.length - withEmail} have none — app only)` : ''}</li>
+          <li>By email to {withEmail} employee{withEmail === 1 ? '' : 's'} with an email address{chosen.length - withEmail ? ` (${chosen.length - withEmail} have none — app only)` : ''}, with the letter attached as a PDF</li>
+          <li>Their reporting manager in copy ({withCc} of {chosen.length} have a manager with an email address), so they can download the letter too</li>
           {type === 'pip' && <li>A PIP is started for each on Performance › PIP, with the concerns as its goals</li>}
         </ul>
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 0 }}>A sent letter can't be changed — check the preview first.</p>
       </Modal>
     </>
+  );
+}
+
+/** One employee's KPIs for the month on the PIP details step. */
+function EmployeeKpis({ rows, period, concerns, onAdd }) {
+  if (!rows.length) {
+    return <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>No KPIs of their own for {monthLabel(period)}.</div>;
+  }
+  const have = new Set(concernLinesOf(concerns));
+  const weak = rows.filter((r) => r.health === 'red' || r.health === 'amber' || (r.achievement == null && r.target != null));
+  const weakLines = weak.map((r) => kpiConcernLine(r, period)).filter((l) => !have.has(l));
+  return (
+    <div className="table-container" style={{ marginBottom: 8 }}>
+      <table className="table" style={{ fontSize: 13 }}>
+        <thead>
+          <tr>
+            <th>KPI</th><th style={{ textAlign: 'right' }}>Target</th><th style={{ textAlign: 'right' }}>Actual</th>
+            <th style={{ textAlign: 'right' }}>Achieved</th><th style={{ textAlign: 'right' }}>Year to date</th><th>Status</th>
+            <th style={{ textAlign: 'right' }}>
+              {weakLines.length > 0 && (
+                <button type="button" className="btn btn-outline btn-sm" title="Add every KPI below target" onClick={() => weakLines.forEach(onAdd)}>
+                  <i className="fas fa-plus" /> All below target
+                </button>
+              )}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const line = kpiConcernLine(r, period);
+            const added = have.has(line);
+            const actual = r.entry?.notApplicable ? null : r.entry?.actual ?? null;
+            return (
+              <tr key={r.kpi.id}>
+                <td><span style={{ color: 'var(--text-muted)', fontSize: 11 }}>{r.kpi.key}</span> {r.kpi.title}</td>
+                <td style={{ textAlign: 'right' }}>{fmtNum(r.target ?? null, r.kpi.unit)}</td>
+                <td style={{ textAlign: 'right' }}>{r.entry?.notApplicable ? 'N/A' : fmtNum(actual, r.kpi.unit)}</td>
+                <td style={{ textAlign: 'right', fontWeight: 600, color: HEALTH_COLOR[r.health] || 'var(--text-muted)' }}>{r.achievement == null ? '—' : `${Math.round(r.achievement)}%`}</td>
+                <td style={{ textAlign: 'right', color: HEALTH_COLOR[r.ytd?.achievement == null ? '' : r.ytd.achievement >= 100 ? 'green' : r.ytd.achievement >= 70 ? 'amber' : 'red'] || 'var(--text-muted)' }}>
+                  {r.ytd?.achievement == null ? '—' : `${Math.round(r.ytd.achievement)}%`}
+                </td>
+                <td>{r.entry ? <span className="badge badge-secondary">{r.entry.status}</span> : <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>Not filled</span>}</td>
+                <td style={{ textAlign: 'right' }}>
+                  {added
+                    ? <span style={{ fontSize: 12, color: 'var(--success)' }}><i className="fas fa-check" /> Added</span>
+                    : <button type="button" className="btn btn-outline btn-sm" onClick={() => onAdd(line)}><i className="fas fa-plus" /> Add</button>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -525,6 +672,19 @@ function IssuedTab({ tenant }) {
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState(null);
   const [resending, setResending] = useState(null);
+  const [downloading, setDownloading] = useState(null);
+
+  const download = async (l) => {
+    setDownloading(l.id);
+    try {
+      const { downloadLetterPdf } = await import('@/lib/letterPdf');
+      await downloadLetterPdf({ bodyHtml: l.body_html, letterhead: l.letterhead, fileName: `${LETTER_TYPES[l.letter_type]?.short || 'Letter'} - ${fullName(l.employee)}` });
+    } catch (e) {
+      showToast('Could not make the PDF: ' + (e?.message || e), 'error');
+    } finally {
+      setDownloading(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -538,12 +698,14 @@ function IssuedTab({ tenant }) {
 
   const resend = async (l) => {
     setResending(l.id);
-    const { results, error } = await emailLetters([l.id]);
+    const { results, error, pdfErrors } = await emailLetters([l]);
     setResending(null);
     if (error) return showToast('Email not sent: ' + error, 'error');
     const r = results[0];
-    if (r?.status === 'sent') showToast('Emailed to ' + r.email, 'success');
+    if (r?.status === 'sent') showToast('Emailed to ' + r.email + (r.cc ? `, cc ${r.cc}` : ''), 'success');
+    else if (r?.cc && r.status === 'skipped') showToast('Employee has no email — copy emailed to ' + r.cc, 'success');
     else showToast(r?.error || 'Email not sent', 'error');
+    if (pdfErrors) showToast('The PDF could not be made — emailed without the attachment', 'error');
     load();
   };
 
@@ -581,14 +743,16 @@ function IssuedTab({ tenant }) {
                     <td>
                       <span className={`badge ${cls}`} title={l.email_error || l.email_to || ''}>{label}</span>
                       {l.email_status === 'failed' && <div style={{ fontSize: 11, color: 'var(--danger)', maxWidth: 220 }}>{l.email_error}</div>}
+                      {l.fields?.email_cc && l.email_status !== 'failed' && <div style={{ fontSize: 11, color: 'var(--text-muted)' }} title="Reporting manager">cc {l.fields.email_cc}</div>}
                     </td>
                     <td>{l.viewed_at ? new Date(l.viewed_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : <span style={{ color: 'var(--text-muted)' }}>Not yet</span>}</td>
                     <td>{l.acknowledged_at ? <span className="badge badge-success">{new Date(l.acknowledged_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</span> : <span style={{ color: 'var(--text-muted)' }}>Pending</span>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <button className="btn btn-outline btn-sm" title="View" onClick={() => setViewing(l)}><i className="fas fa-eye" /></button>{' '}
-                      <button className="btn btn-outline btn-sm" title="Print / PDF" onClick={() => printLetter({ html: l.body_html, letterhead: l.letterhead, title: `${LETTER_TYPES[l.letter_type]?.short} - ${fullName(l.employee)}` }) || showToast('Allow pop-ups to print', 'error')}><i className="fas fa-print" /></button>{' '}
-                      {l.email_status !== 'skipped' && (
-                        <button className="btn btn-outline btn-sm" title={l.email_status === 'sent' ? 'Email again' : 'Send email'} disabled={resending === l.id} onClick={() => resend(l)}>
+                      <button className="btn btn-outline btn-sm" title="Download PDF" disabled={downloading === l.id} onClick={() => download(l)}><i className={`fas ${downloading === l.id ? 'fa-spinner fa-spin' : 'fa-file-pdf'}`} /></button>{' '}
+                      <button className="btn btn-outline btn-sm" title="Print" onClick={() => printLetter({ html: l.body_html, letterhead: l.letterhead, title: `${LETTER_TYPES[l.letter_type]?.short} - ${fullName(l.employee)}` }) || showToast('Allow pop-ups to print', 'error')}><i className="fas fa-print" /></button>{' '}
+                      {(l.email_status !== 'skipped' || l.fields?.email_cc) && (
+                        <button className="btn btn-outline btn-sm" title={l.email_status === 'pending' || l.email_status === 'failed' ? 'Send email' : 'Email again'} disabled={resending === l.id} onClick={() => resend(l)}>
                           <i className={`fas ${resending === l.id ? 'fa-spinner fa-spin' : 'fa-envelope'}`} />
                         </button>
                       )}
@@ -615,13 +779,46 @@ function TemplatesTab({ tenant, profile, templates, letterhead, companyName, onS
   const [subject, setSubject] = useState('');
   const [html, setHtml] = useState('');
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState(null); // { fileName, filled, notes } of the Word format just loaded
   const editorRef = useRef(null);
+  const fileRef = useRef(null);
   const insertAtCaret = useCaretInsert(editorRef);
 
   useEffect(() => {
     setSubject(saved?.subject || letterSubject(type, companyName));
     setHtml(saved?.body_html || DEFAULT_TEMPLATES[type]);
+    setImported(null);
   }, [type, saved, companyName]);
+
+  // HR's own format from a Word file: it replaces what is on the sheet (not
+  // saved until "Save format"), with its blanks turned into employee fields.
+  const uploadFormat = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/\.docx$/i.test(file.name)) {
+      return showToast(/\.doc$/i.test(file.name)
+        ? 'Old .doc files cannot be read — open it in Word and “Save As” Word Document (.docx)'
+        : 'Upload the format as a Word file (.docx). A PDF cannot be edited — make the format in Word and save it as .docx', 'error');
+    }
+    if (file.size > 5 * 1024 * 1024) return showToast('The file is over 5 MB — remove pictures from it and try again', 'error');
+    setImporting(true);
+    try {
+      const { importDocxLetterFormat } = await import('@/lib/letterFormatImport');
+      const res = await importDocxLetterFormat(await file.arrayBuffer(), type);
+      const body = sanitizeLetterHtml(res.html);
+      if (!body.replace(/<[^>]+>/g, '').trim()) throw new Error('The Word file has no text in it');
+      setHtml(body);
+      if (editorRef.current) editorRef.current.innerHTML = body;
+      setImported({ fileName: file.name, filled: res.filled, notes: res.notes });
+      showToast('Format loaded — check it, then press Save format', 'success');
+    } catch (err) {
+      showToast('Could not read the file: ' + (err?.message || err), 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const currentHtml = () => sanitizeLetterHtml(editorRef.current?.innerHTML ?? html);
 
@@ -635,6 +832,7 @@ function TemplatesTab({ tenant, profile, templates, letterhead, companyName, onS
     setSaving(false);
     if (error) return showToast('Not saved: ' + error.message, 'error');
     showToast('Letter format saved — new letters use it', 'success');
+    setImported(null);
     onSaved();
   };
 
@@ -648,6 +846,7 @@ function TemplatesTab({ tenant, profile, templates, letterhead, companyName, onS
     setHtml(DEFAULT_TEMPLATES[type]);
     setSubject(letterSubject(type, companyName));
     if (editorRef.current) editorRef.current.innerHTML = DEFAULT_TEMPLATES[type];
+    setImported(null);
     showToast('Original format restored', 'success');
   };
 
@@ -673,9 +872,29 @@ function TemplatesTab({ tenant, profile, templates, letterhead, companyName, onS
         <button className="btn btn-primary" style={{ width: '100%' }} onClick={save} disabled={saving}>
           <i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-save'}`} /> Save format
         </button>
+        <button className="btn btn-outline" style={{ width: '100%', marginTop: 8 }} onClick={() => fileRef.current?.click()} disabled={importing}>
+          <i className={`fas ${importing ? 'fa-spinner fa-spin' : 'fa-file-word'}`} /> Upload Word format (.docx)
+        </button>
+        <input ref={fileRef} type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" style={{ display: 'none' }} onChange={uploadFormat} />
         <button className="btn btn-outline" style={{ width: '100%', marginTop: 8 }} onClick={restore}><i className="fas fa-rotate-left" /> Restore original</button>
+        <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.5, marginTop: 10 }}>
+          Your own format in Word: leave blanks (<code>______</code>) or write <code>[Employee Name]</code> where the details go — they are filled in for each employee you pick when issuing the letter, and the letter is emailed to them.
+        </p>
       </div>
       <div>
+        {imported && (
+          <div className="card" style={{ padding: 12, marginBottom: 10, borderLeft: '4px solid var(--warning, #f59e0b)', fontSize: 13, lineHeight: 1.55 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+              <strong><i className="fas fa-file-word" /> {imported.fileName} — not saved yet</strong>
+              <button type="button" className="btn btn-sm btn-outline" onClick={() => setImported(null)} aria-label="Hide"><i className="fas fa-times" /></button>
+            </div>
+            {imported.filled.length
+              ? <div>Filled in for each employee: {imported.filled.join(', ')}.</div>
+              : <div>No blanks were recognised — add the employee details with “Insert employee field”.</div>}
+            {imported.notes.map((n) => <div key={n} style={{ color: 'var(--text-muted)' }}>• {n}</div>)}
+            <div style={{ marginTop: 4 }}>Check the letter below (fields show as <code>{'{{…}}'}</code>), fix anything, then press <strong>Save format</strong>.</div>
+          </div>
+        )}
         <LetterToolbar fields={LETTER_FIELDS[type]} onInsertField={(k) => insertAtCaret(`{{${k}}}`)} />
         <LetterSheet key={type} html={html} letterhead={letterhead} editable editorRef={editorRef} onChange={setHtml} />
       </div>

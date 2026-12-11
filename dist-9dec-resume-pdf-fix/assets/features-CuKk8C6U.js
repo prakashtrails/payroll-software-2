@@ -1,0 +1,1 @@
+import{b as s}from"./index-D_GEDXKe.js";function a(){const{isEnabled:e}=s();return{tasks:e("tasks"),projects:e("projects"),chat:e("team_chat"),goals:e("performance_kras"),reviews:e("performance_reviews")}}export{a as u};

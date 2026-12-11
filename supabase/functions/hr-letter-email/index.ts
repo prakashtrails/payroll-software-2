@@ -7,7 +7,16 @@ import nodemailer from "https://esm.sh/nodemailer@6.9.9";
 // writes the outcome back to hr_letters (email_status / email_error /
 // emailed_at). The in-app notification is written by the web app, not here.
 //
-// POST { letter_ids: uuid[] } with the HR user's JWT. Only HR (admin) of the
+// The employee's reporting manager (manager_id, else hod_id — the "Reporting
+// Manager" HR sees when issuing) is cc'd when they are active and have a real
+// email address, and the letter goes as a PDF attachment too (9 Dec 2026) so
+// both can download it. An employee with no email address still gets the
+// letter in the app; then the manager alone is emailed. The cc'd address is
+// kept in hr_letters.fields.email_cc.
+//
+// POST { letter_ids: uuid[], pdfs?: { [letter_id]: base64 PDF } } with the HR
+// user's JWT. The PDF is made in the browser (src/lib/letterPdf.js); a letter
+// without one is emailed without the attachment. Only HR (admin) of the
 // letters' own company — or a superadmin — may send. Calling it again for a
 // letter re-sends it (the "Email again" button).
 //
@@ -26,6 +35,23 @@ const json = (body: unknown, status = 200) =>
 const APP_URL = (Deno.env.get("APP_URL") || "https://crewcore.in").replace(/\/$/, "");
 const PLACEHOLDER_EMAIL = /@phone\.crewcore\.internal$/i;
 const MAX_LETTERS = 200;
+const MAX_PDF_BASE64 = 12 * 1024 * 1024; // ~9 MB of PDF
+const LETTER_SHORT: Record<string, string> = { pip: "PIP Letter", attendance_warning: "Attendance Warning Letter" };
+const validEmail = (e: string) => !!e && !PLACEHOLDER_EMAIL.test(e) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+const fullName = (p: { first_name?: string; middle_name?: string; last_name?: string } | undefined) =>
+  [p?.first_name, p?.middle_name, p?.last_name].filter(Boolean).join(" ");
+const fileSafe = (s: string) => s.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
+
+/** The PDF sent for a letter, if it looks like one. */
+function pdfFor(pdfs: unknown, id: string): string | null {
+  const b64 = pdfs && typeof pdfs === "object" ? (pdfs as Record<string, unknown>)[id] : null;
+  if (typeof b64 !== "string" || !b64 || b64.length > MAX_PDF_BASE64) return null;
+  try {
+    return atob(b64.slice(0, 8)).startsWith("%PDF") ? b64 : null;
+  } catch {
+    return null;
+  }
+}
 
 const LETTERHEADS: Record<string, { logo: string; footer: string; color: string }> = {
   raniwala: { logo: "/letterheads/raniwala-logo.png", footer: "/letterheads/raniwala-footer.png", color: "#b7687a" },
@@ -47,7 +73,7 @@ function toText(html: string) {
     .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function emailHtml(bodyHtml: string, letterhead: string | null, recipientName: string) {
+function emailHtml(bodyHtml: string, letterhead: string | null, intro: string) {
   const lh = letterhead ? LETTERHEADS[letterhead] : null;
   const border = lh?.color || "#d1d5db";
   return `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
@@ -55,7 +81,7 @@ function emailHtml(bodyHtml: string, letterhead: string | null, recipientName: s
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:20px 10px">
 <table role="presentation" width="680" cellpadding="0" cellspacing="0" style="max-width:680px;width:100%;background:#ffffff;border:1px solid ${border}">
 <tr><td style="padding:22px 34px 0;font-family:Arial,sans-serif;font-size:13px;color:#555">
-Dear ${escapeHtml(recipientName)}, please find your letter from HR below. You can also read and acknowledge it in the CrewCore app under My Letters.
+${escapeHtml(intro)}
 </td></tr>
 ${lh ? `<tr><td align="center" style="padding:22px 0 8px"><img src="${APP_URL}${lh.logo}" width="88" alt="" style="display:block;width:88px;height:auto;border:0"></td></tr>` : ""}
 <tr><td style="padding:16px 40px 8px;font-family:Cambria,Georgia,'Times New Roman',serif;font-size:14px;line-height:1.55;color:#111">
@@ -108,7 +134,7 @@ serve(async (req) => {
       return json({ error: "Email (SMTP) is not set up on the server." }, 503);
     }
 
-    let q = db.from("hr_letters").select("id, tenant_id, profile_id, subject, body_html, letterhead").in("id", ids);
+    let q = db.from("hr_letters").select("id, tenant_id, profile_id, letter_type, subject, body_html, letterhead, fields").in("id", ids);
     if (me.role !== "superadmin") q = q.eq("tenant_id", me.tenant_id);
     const { data: letters, error: lErr } = await q;
     if (lErr) throw lErr;
@@ -116,41 +142,70 @@ serve(async (req) => {
 
     const profileIds = [...new Set(letters.map((l) => l.profile_id))];
     const { data: people, error: pErr } = await db.from("profiles")
-      .select("id, first_name, middle_name, last_name, email").in("id", profileIds);
+      .select("id, tenant_id, first_name, middle_name, last_name, email, manager_id, hod_id").in("id", profileIds);
     if (pErr) throw pErr;
     const personById = new Map((people || []).map((p) => [p.id, p]));
 
+    // Reporting managers to cc: active, same company.
+    const managerIds = [...new Set((people || []).map((p) => p.manager_id || p.hod_id).filter(Boolean))];
+    const { data: managers, error: mErr } = managerIds.length
+      ? await db.from("profiles").select("id, tenant_id, first_name, middle_name, last_name, email, status").in("id", managerIds)
+      : { data: [], error: null };
+    if (mErr) throw mErr;
+    const managerById = new Map((managers || []).map((m) => [m.id, m]));
+
     const from = Deno.env.get("SMTP_FROM") || `CrewCore <${Deno.env.get("SMTP_USER")}>`;
-    const results: { id: string; status: string; email?: string | null; error?: string }[] = [];
+    const results: { id: string; status: string; email?: string | null; cc?: string | null; attached?: boolean; error?: string }[] = [];
 
     for (const l of letters) {
       const p = personById.get(l.profile_id);
       const email = (p?.email || "").trim();
-      const name = [p?.first_name, p?.middle_name, p?.last_name].filter(Boolean).join(" ") || "Employee";
+      const name = fullName(p) || "Employee";
+      const m = p ? managerById.get(p.manager_id || p.hod_id) : undefined;
+      const mEmail = (m?.email || "").trim();
+      const mName = fullName(m) || "Reporting Manager";
+      const to = validEmail(email) ? email : null;
+      const cc = m && m.status === "Active" && m.tenant_id === l.tenant_id && validEmail(mEmail)
+        && mEmail.toLowerCase() !== (to || "").toLowerCase() ? mEmail : null;
+      const fields = { ...(l.fields || {}), email_cc: cc };
 
-      if (!email || PLACEHOLDER_EMAIL.test(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!to && !cc) {
         const msg = "No email address on the employee's profile";
-        await db.from("hr_letters").update({ email_status: "skipped", email_error: msg, email_to: null }).eq("id", l.id);
+        await db.from("hr_letters").update({ email_status: "skipped", email_error: msg, email_to: null, fields }).eq("id", l.id);
         results.push({ id: l.id, status: "skipped", email: null, error: msg });
         continue;
       }
 
+      const pdf = pdfFor(body?.pdfs, l.id);
+      const kind = LETTER_SHORT[l.letter_type] || "Letter";
+      const intro = to
+        ? `Dear ${name}, please find your letter from HR below${pdf ? " (also attached as a PDF)" : ""}. You can also read and acknowledge it in the CrewCore app under My Letters.${cc ? ` A copy goes to your reporting manager, ${mName}.` : ""}`
+        : `Dear ${mName}, HR has issued ${name} the ${kind} below. As their reporting manager you get a copy${pdf ? " (attached as a PDF)" : ""}. ${name} has no email address on their profile and gets the letter in the CrewCore app.`;
+
       try {
         await mailer().sendMail({
           from,
-          to: email,
-          subject: l.subject,
-          text: `Dear ${name},\n\nPlease find your letter from HR below. You can also read and acknowledge it in the CrewCore app under My Letters.\n\n${toText(l.body_html)}`,
-          html: emailHtml(l.body_html, l.letterhead, name),
+          to: to || cc!,
+          ...(to && cc ? { cc } : {}),
+          subject: to ? l.subject : `${l.subject} – ${name}`,
+          text: `${intro}\n\n${toText(l.body_html)}`,
+          html: emailHtml(l.body_html, l.letterhead, intro),
+          ...(pdf ? { attachments: [{ filename: `${fileSafe(`${kind} - ${name}`)}.pdf`, content: pdf, encoding: "base64", contentType: "application/pdf" }] } : {}),
         });
-        await db.from("hr_letters").update({
-          email_status: "sent", email_error: null, email_to: email, emailed_at: new Date().toISOString(),
-        }).eq("id", l.id);
-        results.push({ id: l.id, status: "sent", email });
+        if (to) {
+          await db.from("hr_letters").update({
+            email_status: "sent", email_error: null, email_to: to, emailed_at: new Date().toISOString(), fields,
+          }).eq("id", l.id);
+          results.push({ id: l.id, status: "sent", email: to, cc, attached: !!pdf });
+        } else {
+          const msg = `No email address on the employee's profile — emailed to the reporting manager (${cc}) only`;
+          await db.from("hr_letters").update({ email_status: "skipped", email_error: msg, email_to: null, fields }).eq("id", l.id);
+          results.push({ id: l.id, status: "skipped", email: null, cc, attached: !!pdf, error: msg });
+        }
       } catch (e) {
         const msg = ((e as Error).message || "Send failed").slice(0, 300);
-        await db.from("hr_letters").update({ email_status: "failed", email_error: msg, email_to: email }).eq("id", l.id);
-        results.push({ id: l.id, status: "failed", email, error: msg });
+        await db.from("hr_letters").update({ email_status: "failed", email_error: msg, email_to: to, fields }).eq("id", l.id);
+        results.push({ id: l.id, status: "failed", email: to, cc, error: msg });
       }
     }
 

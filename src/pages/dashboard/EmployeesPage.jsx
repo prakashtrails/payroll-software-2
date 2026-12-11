@@ -2581,11 +2581,11 @@ export default function EmployeesPage() {
             </div>
           </div>
           {(() => {
-            // Raniwala: only Managers and HODs can be picked (change an employee's
-            // role to Manager first to make them selectable). The currently saved
-            // pick stays listed so editing never silently drops it.
+            // Raniwala: only Managers, HODs and Management can be picked (change an
+            // employee's role to Manager first to make them selectable). The
+            // currently saved pick stays listed so editing never silently drops it.
             const raniwalaPick = (m, current) => !isRaniwalaTenant(tenant)
-              || ['manager', 'hod'].includes(m.role) || m.id === current;
+              || ['manager', 'hod', 'management'].includes(m.role) || m.id === current;
             return (
           <div className="form-row">
             <div className="form-group">
@@ -2598,7 +2598,7 @@ export default function EmployeesPage() {
               </select>
               <div className="form-hint">
                 {isRaniwalaTenant(tenant)
-                  ? 'Lists all Managers and HODs. To add someone here, set their User Role to Manager first.'
+                  ? 'Lists all Managers, HODs and Management. To add someone here, set their User Role to Manager first.'
                   : 'Any employee can be set as the reporting manager. Used for approvals, 1:1s, KRAs, PIPs, and review routing.'}
               </div>
             </div>

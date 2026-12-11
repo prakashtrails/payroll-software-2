@@ -1,10 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Clock, Gauge, Inbox, ListChecks, Plus, Send, Star, Target, Undo2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Clock, Gauge, Inbox, ListChecks, Plus, Search, Send, Star, Target, Undo2, UsersRound } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { DraftNotice } from '@/crew/components/DraftNotice';
 import { PeoplePicker } from '@/crew/components/work/PeoplePicker';
-import { Badge, Button, Card, cx, Drawer, EmptyState, ErrorState, Field, Input, Select, Skeleton, TextField, useToast } from '@/crew/components/ui';
+import { Avatar, Badge, Button, Card, cx, Drawer, EmptyState, ErrorState, Field, Input, Select, Skeleton, TextField, useToast } from '@/crew/components/ui';
 import { api, ApiError } from '@/crew/lib/api';
 import { fmtDate, todayIso } from '@/crew/lib/format';
 import { fmtNum, HEALTH, KIND_LABEL, monthLabel, shiftMonth, STATUS_LABEL, useKpi, useKpiRegister } from '@/crew/lib/kpis';
@@ -21,12 +21,18 @@ export function Kpis({ manages, hr }) {
     const [period, setPeriod] = useState(() => params.get('period') ?? todayIso().slice(0, 7));
     const [scope, setScope] = useState(() => (params.get('review') ? 'team' : 'mine'));
     const [departmentId, setDepartmentId] = useState('');
+    // "By employee" (HR and managers): everyone's own KPIs, one row a person; pick one to see their register.
+    const [employee, setEmployee] = useState(null); // { id, name }
     const [reviewOnly, setReviewOnly] = useState(() => !!params.get('review'));
     const [open, setOpen] = useState(null);
     const [creating, setCreating] = useState(false);
     const [busy, setBusy] = useState(false);
     const depts = useDepartmentTree();
-    const reg = useKpiRegister({ period, scope, departmentId: scope === 'department' ? departmentId || undefined : undefined });
+    const byEmployee = scope === 'employees';
+    const overview = byEmployee && !employee;
+    const reg = useKpiRegister(byEmployee
+        ? (employee ? { period, scope: 'employee', employeeId: employee.id } : { period, scope: 'all' })
+        : { period, scope, departmentId: scope === 'department' ? departmentId || undefined : undefined });
     const refresh = () => void qc.invalidateQueries({ queryKey: ['pms'] });
     const r = reg.data;
     const rows = useMemo(() => (r?.rows ?? []).filter((x) => x.due && (!reviewOnly || x.can.decide)), [r, reviewOnly]);
@@ -59,6 +65,7 @@ export function Kpis({ manages, hr }) {
     const scopes = [
         { id: 'mine', label: 'Mine' },
         ...(manages ? [{ id: 'team', label: 'My team' }] : []),
+        ...(manages || hr ? [{ id: 'employees', label: 'By employee' }] : []),
         { id: 'department', label: 'Department' },
         { id: 'company', label: 'Company' },
     ];
@@ -71,15 +78,15 @@ export function Kpis({ manages, hr }) {
           <Button size="sm" variant="ghost" aria-label="Next month" icon={<ChevronRight className="size-4"/>} onClick={() => setPeriod(shiftMonth(period, 1))}/>
         </div>
         <div className="flex flex-wrap gap-1">
-          {scopes.map((s) => (<button key={s.id} onClick={() => { setScope(s.id); setReviewOnly(false); }} className={cx('rounded-full border px-3 py-1.5 text-sm', scope === s.id ? 'border-brand bg-brand-surface text-brand-text' : 'border-border text-fg-muted hover:text-fg')}>{s.label}</button>))}
+          {scopes.map((s) => (<button key={s.id} onClick={() => { setScope(s.id); setReviewOnly(false); setEmployee(null); }} className={cx('rounded-full border px-3 py-1.5 text-sm', scope === s.id ? 'border-brand bg-brand-surface text-brand-text' : 'border-border text-fg-muted hover:text-fg')}>{s.label}</button>))}
         </div>
         {scope === 'department' && (<Select value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} className="w-56">
             <option value="">Choose a department</option>
             {(depts.data ?? []).filter((d) => d.isActive).sort((a, b) => a.name.localeCompare(b.name)).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </Select>)}
         <div className="ml-auto flex flex-wrap gap-2">
-          {!!c?.toReview && <Button variant={reviewOnly ? 'primary' : 'secondary'} icon={<Inbox className="size-4"/>} onClick={() => setReviewOnly((v) => !v)}>Review {c.toReview}</Button>}
-          {!!c?.toSubmit && <Button variant="secondary" icon={<Send className="size-4"/>} loading={busy} onClick={() => void submitMonth()}>Submit {monthLabel(period).split(' ')[0]}</Button>}
+          {!overview && !!c?.toReview && <Button variant={reviewOnly ? 'primary' : 'secondary'} icon={<Inbox className="size-4"/>} onClick={() => setReviewOnly((v) => !v)}>Review {c.toReview}</Button>}
+          {!overview && !!c?.toSubmit && <Button variant="secondary" icon={<Send className="size-4"/>} loading={busy} onClick={() => void submitMonth()}>Submit {monthLabel(period).split(' ')[0]}</Button>}
           {(manages || hr) && <Button icon={<Plus className="size-4"/>} onClick={() => setCreating(true)}>New KPI</Button>}
         </div>
       </div>
@@ -99,7 +106,14 @@ export function Kpis({ manages, hr }) {
         <Tile icon={Gauge} label="Below 70 %" value={c?.red} tone="text-danger-text"/>
       </div>
 
-      {reg.error ? (<ErrorState error={reg.error} retry={() => reg.refetch()}/>) : !r ? (<Skeleton className="h-64"/>) : !rows.length ? (<Card>
+      {byEmployee && employee && (<div className="flex items-center gap-3">
+          <Button size="sm" variant="ghost" icon={<ArrowLeft className="size-4"/>} onClick={() => { setEmployee(null); setReviewOnly(false); }}>All employees</Button>
+          <Avatar name={employee.name} size="sm"/>
+          <span className="font-semibold text-fg">{employee.name}</span>
+          <span className="text-sm text-fg-muted">· KPIs for {monthLabel(period)}</span>
+        </div>)}
+
+      {reg.error ? (<ErrorState error={reg.error} retry={() => reg.refetch()}/>) : !r ? (<Skeleton className="h-64"/>) : overview ? (<EmployeeOverview rows={r.rows ?? []} period={period} onPick={(e) => { setEmployee(e); setReviewOnly(false); }}/>) : !rows.length ? (<Card>
           <EmptyState icon={<Target className="size-6"/>} title={reviewOnly ? 'Nothing to review' : scope === 'department' && !departmentId ? 'Choose a department' : 'No KPIs here yet'} body={reviewOnly ? 'Submitted results you approve appear here.' : manages || hr ? 'Define KPIs for the people and departments you manage. Each month, Expected and Actual are entered against the target.' : 'Your manager defines your KPIs. Each month you enter what you expect and what you achieved.'} action={(manages || hr) && !reviewOnly ? <Button icon={<Plus className="size-4"/>} onClick={() => setCreating(true)}>New KPI</Button> : undefined}/>
         </Card>) : (<RegisterTable rows={rows} period={period} onOpen={setOpen} onChanged={refresh} reviewMode={reviewOnly}/>)}
       <KpiDrawer id={open} period={period} onClose={() => setOpen(null)}/>
@@ -111,6 +125,84 @@ function Tile({ icon: I, label, value, tone }) {
       <div className="flex items-center gap-1.5 text-xs text-fg-muted"><I className={cx('size-3.5', tone)}/>{label}</div>
       <div className={cx('mt-1 text-xl font-semibold tabular-nums', value ? (tone ?? 'text-fg') : 'text-fg-subtle')}>{value ?? '—'}</div>
     </div>);
+}
+// ───────────────────────────── by employee ─────────────────────────────
+const pctTone = (p) => (p === null ? 'text-fg-subtle' : p >= 100 ? 'text-success-text' : p >= 70 ? 'text-warning-text' : 'text-danger-text');
+/** Everyone's own (individual) KPIs for the month, one row a person: how many, filled, achievement, below target. */
+function EmployeeOverview({ rows, period, onPick }) {
+    const [q, setQ] = useState('');
+    const people = useMemo(() => {
+        const by = new Map();
+        for (const row of rows) {
+            if (!row.due || row.kpi.level !== 'individual' || !row.kpi.owner)
+                continue;
+            const id = row.kpi.owner.employeeId;
+            if (!by.has(id))
+                by.set(id, { id, name: row.kpi.owner.name ?? 'Employee', kpis: 0, filled: 0, pcts: [], red: 0, amber: 0, confirmed: 0, awaiting: 0, ytd: [] });
+            const p = by.get(id);
+            p.kpis += 1;
+            if (row.entry && (row.entry.actual !== null || row.entry.notApplicable))
+                p.filled += 1;
+            if (row.achievement !== null)
+                p.pcts.push(row.achievement);
+            if (row.ytd?.achievement !== null && row.ytd?.achievement !== undefined)
+                p.ytd.push(row.ytd.achievement);
+            if (row.health === 'red')
+                p.red += 1;
+            if (row.health === 'amber')
+                p.amber += 1;
+            if (row.entry?.status === 'confirmed')
+                p.confirmed += 1;
+            if (row.entry?.status === 'submitted')
+                p.awaiting += 1;
+        }
+        const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+        return [...by.values()].map((p) => ({ ...p, avg: avg(p.pcts), ytdAvg: avg(p.ytd) }))
+            .sort((a, b) => b.red - a.red || (a.avg ?? 1e9) - (b.avg ?? 1e9) || a.name.localeCompare(b.name));
+    }, [rows]);
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = people.filter((p) => words.every((w) => p.name.toLowerCase().includes(w)));
+    if (!people.length) {
+        return <Card><EmptyState icon={<UsersRound className="size-6"/>} title="No employee KPIs here yet" body={`Nobody has KPIs of their own due in ${monthLabel(period)}. Create one with New KPI → A person.`}/></Card>;
+    }
+    return (<Card className="overflow-x-auto">
+      <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
+        <div className="relative w-64">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-subtle"/>
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search employee" className="pl-9" aria-label="Search employee"/>
+        </div>
+        <span className="text-xs text-fg-muted">{people.length} employee{people.length === 1 ? '' : 's'} with KPIs · lowest achievement first · open one to see and review their KPIs</span>
+      </div>
+      <table className="w-full min-w-[820px] text-sm">
+        <thead>
+          <tr className="border-b border-border text-left text-xs font-medium text-fg-muted">
+            <th className="px-4 py-3">Employee</th>
+            <th className="px-2 py-3 text-right">KPIs</th>
+            <th className="px-2 py-3 text-right">Filled</th>
+            <th className="px-2 py-3 text-right">Avg. achievement</th>
+            <th className="px-2 py-3 text-right">Below 70 %</th>
+            <th className="px-2 py-3 text-right">70–99 %</th>
+            <th className="px-2 py-3 text-right">Awaiting review</th>
+            <th className="px-2 py-3 text-right">Confirmed</th>
+            <th className="px-4 py-3 text-right">Year to date</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {shown.map((p) => (<tr key={p.id} onClick={() => onPick({ id: p.id, name: p.name })} className="cursor-pointer align-middle hover:bg-bg-subtle">
+              <td className="px-4 py-2.5"><span className="flex items-center gap-2"><Avatar name={p.name} size="sm"/><span className="font-medium text-fg">{p.name}</span></span></td>
+              <td className="px-2 text-right tabular-nums">{p.kpis}</td>
+              <td className={cx('px-2 text-right tabular-nums', p.filled < p.kpis ? 'text-warning-text' : 'text-fg')}>{p.filled}/{p.kpis}</td>
+              <td className={cx('px-2 text-right font-semibold tabular-nums', pctTone(p.avg))}>{p.avg === null ? '—' : `${Math.round(p.avg)}%`}</td>
+              <td className={cx('px-2 text-right tabular-nums', p.red ? 'font-semibold text-danger-text' : 'text-fg-subtle')}>{p.red || '—'}</td>
+              <td className={cx('px-2 text-right tabular-nums', p.amber ? 'text-warning-text' : 'text-fg-subtle')}>{p.amber || '—'}</td>
+              <td className="px-2 text-right tabular-nums text-fg-muted">{p.awaiting || '—'}</td>
+              <td className="px-2 text-right tabular-nums text-fg-muted">{p.confirmed || '—'}</td>
+              <td className={cx('px-4 text-right tabular-nums', pctTone(p.ytdAvg))}>{p.ytdAvg === null ? '—' : `${Math.round(p.ytdAvg)}%`}</td>
+            </tr>))}
+          {!shown.length && <tr><td colSpan={9} className="px-4 py-6 text-center text-fg-muted">No employee matches “{q}”.</td></tr>}
+        </tbody>
+      </table>
+    </Card>);
 }
 // ───────────────────────────── the register ─────────────────────────────
 function RegisterTable({ rows, period, onOpen, onChanged, reviewMode }) {

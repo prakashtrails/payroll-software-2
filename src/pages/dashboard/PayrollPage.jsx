@@ -13,7 +13,7 @@ import { listActiveAdvances } from '@/services/advanceService';
 import { fetchAllTenantAttendance, fetchTenantAttendanceInRange } from '@/services/attendanceService';
 import { fmt, monthLabel, calcSalary, calcPfEsic, calcOtPay, calcPayableOvertimeHours, getInitials, getAvatarColor, getWeeklyOffDaysInMonth, getTenantWeeklyOffDays, calcWeeklyOffSettlement, computeLateDeductionDays, isFullPaidDayStatus, HIGH_SALARY_THRESHOLD, fullName, scopedToOutlet, currentFinancialYear, isRaniwalaTenant, isRaniwalaNonPayrollLogin, raniwalaPayableOtHours, isWeeklyOffDate, calcRaniwalaOtPay, todayStr, dateStr } from '@/lib/helpers';
 import { calendarPaidDays } from '@/lib/paidDays';
-import { calcRaniwalaPay, incentiveActiveIn, probationEndDate, parseBreakdown, isRaniwalaFactoryOutlet, factoryOtSeparate, raniwalaSplitFor, monthEndDate, raniwalaPartPay, partSlipDetails, partFromLine, raniwalaPfMandatory, raniwalaPfStatus, hasUan, RANIWALA_SPLIT_MONTHS, raniwalaShownCtc, raniwalaFallbackIncrement } from '@/lib/raniwalaPayroll';
+import { calcRaniwalaPay, incentiveActiveIn, probationEndDate, parseBreakdown, isRaniwalaFactoryOutlet, factoryOtSeparate, raniwalaFactoryArrearRules, raniwalaSplitFor, monthEndDate, raniwalaPartPay, partSlipDetails, partFromLine, raniwalaPfMandatory, raniwalaPfStatus, hasUan, RANIWALA_SPLIT_MONTHS, raniwalaShownCtc, raniwalaFallbackIncrement } from '@/lib/raniwalaPayroll';
 import { fetchPayrollSettings } from '@/services/payrollSettingsService';
 import { fetchPayrollMonthInputs, savePayrollMonthInputs, subscribePayrollMonthInputs } from '@/services/payrollMonthInputsService';
 import RaniwalaPayrollSection from '@/components/payroll/RaniwalaPayrollSection';
@@ -527,6 +527,8 @@ export default function RunPayrollPage() {
         // The month's CTC (withSalariesAsOf): CTC = Gross means no PF above
         // the compulsory Basic (raniwalaCtcIsGross).
         ctc: emp.salary_ctc ?? null,
+        // Factory from Nov 2026: PF / ESIC on the arrears' Basic too, and the ARREAR REMARK on the slip.
+        factoryArrearRules: raniwalaFactoryArrearRules(outletById[emp.outlet_id]?.name, payrollYear, payrollMonth),
       };
       // Two-run month: the final slip is the two parts added up.
       if (partLineById) inputs.parts = partLineById.map((byId) => byId[emp.id]);

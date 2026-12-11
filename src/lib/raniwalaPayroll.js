@@ -48,6 +48,17 @@ export const RANIWALA_RULES = {
  */
 export const isRaniwalaFactoryOutlet = (outletName) => /factory/i.test(outletName || '');
 export const factoryOtSeparate = (year, month) => year * 12 + month >= 2026 * 12 + 9;
+/**
+ * HR's final Factory sheet for November 2026 (8 Dec 2026): an arrear is
+ * salary, so for a Factory employee with PF / ESIC on, the Basic share of the
+ * month's arrears (75% of the arrears added up, the structure's Basic %,
+ * rounded once) is added to the Basic that PF and ESIC are worked out on, and
+ * the slip carries the ARREAR REMARK ("<name>: <reason>; …", then "PF/ESIC on
+ * arrear basic included"). From November 2026 (`month` 0-based), Factory only.
+ */
+export const raniwalaFactoryArrearRules = (outletName, year, month) =>
+  isRaniwalaFactoryOutlet(outletName) && year * 12 + month >= 2026 * 12 + 10;
+export const PF_ON_ARREAR_REMARK = 'PF/ESIC on arrear basic included';
 
 /**
  * Compulsory PF and ESIC (HR, 9, 12 and 13 Nov 2026: "this is must", for
@@ -701,7 +712,7 @@ export function calcRaniwalaPay({
   gross, paidDays, monthDays, year, month, actualGross = 0,
   settings = null, probationEnd = null,
   otPay = 0, otHours = 0, additions = [], incentives = [], advances = [], parts = null,
-  lateDays = 0, presentDays = null, uan = false, ctc = null,
+  lateDays = 0, presentDays = null, uan = false, ctc = null, factoryArrearRules = false,
 }) {
   const structure = raniwalaStructure(gross);
   const pfStatus = raniwalaPfStatus({ gross, uan, settings, year, month, ctc });
@@ -723,12 +734,12 @@ export function calcRaniwalaPay({
   const otH = total((p) => p.otHours);
   const diff = total((p) => num(p.diff));
   const paidOnActual = pieces.map((p) => num(p.actualGross)).find((a) => a > 0) || 0;
-  const pf = {
+  let pf = {
     capped: pieces.some((p) => p.pf.capped),
     employee: total((p) => p.pf.employee),
     employer: total((p) => p.pf.employer),
   };
-  const esic = {
+  let esic = {
     applicable: pieces.some((p) => p.esic.applicable),
     employee: total((p) => p.esic.employee),
     employer: total((p) => p.esic.employer),
@@ -776,6 +787,31 @@ export function calcRaniwalaPay({
   arrears.filter((a) => a.category === 'earning').forEach((a) => {
     earnings.push({ name: a.name, amount: a.amount, remark: a.remark });
   });
+
+  // Factory from Nov 2026 (raniwalaFactoryArrearRules): PF / ESIC also on the
+  // arrears' Basic share. Incentives and PF-difference refunds are not salary.
+  let arrearPfBasic = 0;
+  let remark = null;
+  if (factoryArrearRules && !split && !fromSheet) {
+    const arrearTotal = arrears
+      .filter((a) => a.category === 'earning' && !a.incentiveId && !/PF (difference|contribution)/i.test(`${a.name} ${a.remark || ''}`))
+      .reduce((s, a) => s + a.amount, 0);
+    arrearPfBasic = Math.max(0, Math.round((arrearTotal * structure.basicPercent) / 100));
+    const piece = pieces[0];
+    let applied = false;
+    if (arrearPfBasic > 0 && piece.pfOn) {
+      pf = raniwalaPf(basic + arrearPfBasic);
+      applied = true;
+    }
+    if (arrearPfBasic > 0 && piece.esicOn && esic.applicable) {
+      esic = raniwalaEsic(structure.basic, basic + arrearPfBasic, esicStatus.force);
+      applied = true;
+    }
+    if (!applied) arrearPfBasic = 0;
+    const lines = arrears.map((a) => (a.remark ? `${a.name}: ${a.remark}` : a.name));
+    if (applied) lines.push(PF_ON_ARREAR_REMARK);
+    remark = lines.join('; ') || null;
+  }
 
   let retention = retentionFor({ percent: settings?.retention_percent, probationEnd, year, month });
   let retentionAmount = Math.round((earnedGross * retention.percent) / 100);
@@ -873,6 +909,8 @@ export function calcRaniwalaPay({
     deductions,
     pf,
     esic,
+    arrearPfBasic,
+    remark,
     pfApplicable: pieces.some((p) => p.pfOn),
     // The month's PF rule (a two-run month's parts carry their own ticks).
     pfStatus,
@@ -957,6 +995,10 @@ export function raniwalaSlipDetails(pay, { emp, settings }) {
     pfEmployee: pay.pf.employee,
     pfEmployer: pay.pf.employer,
     pfCapped: pay.pf.capped,
+    // Factory from Nov 2026: the arrears' Basic share PF / ESIC were also on,
+    // and HR's ARREAR REMARK for the slip (raniwalaFactoryArrearRules).
+    ...(pay.arrearPfBasic > 0 ? { arrearPfBasic: pay.arrearPfBasic } : {}),
+    ...(pay.remark ? { remark: pay.remark } : {}),
     actualGross: pay.actualGross,
     actualGrossDiff: pay.diff,
     esicApplicable: pay.esic.applicable,

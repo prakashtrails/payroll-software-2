@@ -12,6 +12,7 @@ import RegularizeHoursSummary from '@/components/RegularizeHoursSummary';
 import ApprovalTimeline from '@/components/ApprovalTimeline';
 import { workflowProgressLabel, waitingFor } from '@/lib/workflow';
 import { regularizeShiftRulesOn, fetchEmployeeShift, checkRegularizeTimes, cappedReasonNote, splitRegularizeReason } from '@/lib/regularizeHours';
+import TimeInput12 from '@/components/TimeInput12';
 
 const STATUS_BADGE = {
   Pending:  'badge-warning',
@@ -293,13 +294,13 @@ export function RegularizeContent({ member = null, openFor = null } = {}) {
         <div className="form-row">
           <div className="form-group">
             <label className="form-label">Correct Clock-In *</label>
-            <input type="time" className="form-input" value={form.clockInTime}
-              onChange={e => setForm({ ...form, clockInTime: e.target.value })} />
+            <TimeInput12 value={form.clockInTime}
+              onChange={v => setForm({ ...form, clockInTime: v })} />
           </div>
           <div className="form-group">
             <label className="form-label">Correct Clock-Out *</label>
-            <input type="time" className="form-input" value={form.clockOutTime}
-              onChange={e => setForm({ ...form, clockOutTime: e.target.value })} />
+            <TimeInput12 value={form.clockOutTime}
+              onChange={v => setForm({ ...form, clockOutTime: v })} />
           </div>
         </div>
         {regPilot && <RegularizeHoursSummary check={regCheck} shift={regShift} />}
