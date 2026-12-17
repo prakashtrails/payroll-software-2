@@ -21,6 +21,20 @@ export const ARREAR_MINUS_COL = 'ARREAR DEDUCTION';
 // account number, and the wage it is worked out on.
 export const PF_COLS = ['PF (Y/N)', 'PF REASON', 'UAN', 'PF WAGE'];
 export const ESIC_COLS = ['ESIC (Y/N)', 'ESIC REASON', 'ESIC NO', 'ESIC WAGE'];
+export const REMARK_COL = 'PAYROLL REMARK';
+export const UAN_PENDING = 'UAN yet to be generated';
+export const ESIC_NO_PENDING = 'ESIC no. yet to be generated';
+
+/**
+ * Raniwala's payroll checker list (Dec 2026): an employee with PF or ESIC on
+ * but no UAN / ESIC no. yet is marked in the payroll remarks.
+ */
+export function payrollRemark({ pfOn, uan, esicOn, esicNo }) {
+  return [
+    pfOn && !String(uan || '').trim() ? UAN_PENDING : '',
+    esicOn && !String(esicNo || '').trim() ? ESIC_NO_PENDING : '',
+  ].filter(Boolean).join('; ');
+}
 
 const num = (v) => Number(v) || 0;
 const pfShare = (wage, rate) => Math.round((wage * rate) / 100);
@@ -151,6 +165,7 @@ export function salarySheetRecord(v, { division, department, outlet, ctc, bank =
     'ADVANCE BALANCE': d.advanceBalance || 0,
     ...partColumns(d),
   };
+  row[REMARK_COL] = payrollRemark({ pfOn: w.pfOn, uan: row.UAN, esicOn: w.esicOn, esicNo: row['ESIC NO'] });
   // Factory (from Oct 2026): overtime is on the OT sheet — no OT column here.
   if (noOt) delete row.OVERTIME;
   return row;

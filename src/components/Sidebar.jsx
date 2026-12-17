@@ -79,6 +79,7 @@ const COMPANY_FLYOUT = [
 // person's role); the server decides what each role may see and do inside it.
 const PERFORMANCE_FLYOUT_BASE = [
   { label: 'Goals & Reviews', href: '/performance', anyFeature: ['performance_kras', 'performance_reviews'] },
+  { label: 'KRA & KPI (employee-wise)', href: '/performance?tab=kras', featureKey: 'performance_kras' },
   { label: 'KPIs', href: '/performance?tab=kpis', featureKey: 'performance_kras' },
   { label: '1:1 Meetings', href: '/performance/one-on-ones', featureKey: 'performance_one_on_ones' },
   { label: 'Feedback', href: '/performance/feedback', featureKey: 'performance_feedback' },
@@ -131,6 +132,23 @@ const HR_WORKFORCE_ITEMS = [
     ],
   },
 ];
+// Recruitment, shared by full HR and HR Support (user, 12 Dec 2026) — one
+// definition, so both logins always see the same screens. They also work on
+// the same data: job postings, candidates, interviews and offer letters are
+// tenant-wide rows, and HR Support is an 'admin' login, so whatever one HR
+// account adds or moves shows for the other.
+const HR_RECRUITMENT_ITEM = {
+  label: 'Recruitment', icon: 'fa-briefcase', href: '/hiring',
+  flyout: [
+    { label: 'Job Postings', href: '/hiring', featureKey: 'hiring' },
+    { label: 'Recruitment Pipeline', href: '/recruitment-pipeline', featureKey: 'recruitment_pipeline' },
+    { label: 'Resume Screening', href: '/resume-screening', featureKey: 'ats_screening' },
+    { label: 'Headcount Requests', href: '/headcount-requests', featureKey: 'headcount_requests' },
+    { label: 'Interviews', href: '/interviews', featureKey: 'interviews' },
+    { label: 'Offer Letters', href: '/offer-letters', featureKey: 'offer_letters' },
+    { label: 'Refer', href: '/refer', featureKey: 'refer' },
+  ],
+};
 const HR_MASTER_REPORT_ITEM = { label: 'Master Report', icon: 'fa-file-alt', href: '/master-report', featureKey: 'master_report' };
 const HR_SETTINGS_ITEM = {
   label: 'Settings', icon: 'fa-gears', href: '/settings',
@@ -168,18 +186,7 @@ const NAV_CONFIG = {
       title: 'Workforce',
       items: [
         ...HR_WORKFORCE_ITEMS,
-        {
-          label: 'Recruitment', icon: 'fa-briefcase', href: '/hiring',
-          flyout: [
-            { label: 'Job Postings', href: '/hiring', featureKey: 'hiring' },
-            { label: 'Recruitment Pipeline', href: '/recruitment-pipeline', featureKey: 'recruitment_pipeline' },
-            { label: 'Resume Screening', href: '/resume-screening', featureKey: 'ats_screening' },
-            { label: 'Headcount Requests', href: '/headcount-requests', featureKey: 'headcount_requests' },
-            { label: 'Interviews', href: '/interviews', featureKey: 'interviews' },
-            { label: 'Offer Letters', href: '/offer-letters', featureKey: 'offer_letters' },
-            { label: 'Refer', href: '/refer', featureKey: 'refer' },
-          ],
-        },
+        HR_RECRUITMENT_ITEM,
       ],
     },
     {
@@ -230,11 +237,11 @@ const NAV_CONFIG = {
     },
   ],
   // HR Support (profiles.hr_support): an HR login with no payroll and no
-  // Settings / HR Settings — HR's workforce and company menus, and every
-  // request to approve as HR.
+  // Settings / HR Settings — HR's workforce, recruitment and company menus,
+  // and every request to approve as HR.
   hrSupport: [
     { title: 'Overview', items: [HOME_NAV_ITEM] },
-    { title: 'Workforce', items: HR_WORKFORCE_ITEMS },
+    { title: 'Workforce', items: [...HR_WORKFORCE_ITEMS, HR_RECRUITMENT_ITEM] },
     {
       title: 'Growth',
       items: [{ label: 'Performance', icon: 'fa-trophy', href: '/hr-letters', flyout: [HR_LETTERS_ITEM] }],

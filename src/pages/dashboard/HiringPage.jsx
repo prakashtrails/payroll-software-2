@@ -8,28 +8,67 @@ import { useAuth } from '@/context/AuthContext';
 import { useFeatures } from '@/context/FeatureContext';
 import { JOB_TYPES, listJobPostings, createJobPosting, updateJobPosting, deleteJobPosting } from '@/services/hiringService';
 import { fmt, timeAgo } from '@/lib/helpers';
+import ChipInput from '@/components/ats/ChipInput';
+import { getJobKeywords, saveJobKeywords } from '@/services/recruitmentFlowService';
+import { JOB_PLATFORMS, cleanPlatforms, jobShareText } from '@/lib/recruitmentFlow';
+import { suggestCriteriaFromJob } from '@/lib/ats/atsEngine';
+import { SKILL_LIBRARY } from '@/lib/ats/skillLibrary';
+
+/** The company's public careers page, if it is switched on — the "Apply" link for outside platforms. */
+const careersUrl = (tenant) => (tenant?.careers_enabled && tenant?.careers_slug ? `${window.location.origin}/careers/${tenant.careers_slug}` : '');
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); showToast('Copied — paste it on Naukri, LinkedIn, WhatsApp…', 'success'); } catch { window.prompt('Copy this text', text); }
+}
 
 const POSTING_STATUS_BADGE = { Open: 'badge-success', 'On Hold': 'badge-warning', Closed: 'badge-danger' };
 
 const EMPTY_POSTING_FORM = {
   title: '', department: '', location: '', employment_type: 'Full-time', experience_required: '',
   openings: 1, description: '', responsibilities: '', requirements: '', referral_bonus: '', closing_date: '',
+  posted_on: [],
 };
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function PostingModal({ show, onClose, posting, onSaved }) {
   const { tenant, profile } = useAuth();
   const [form, setForm] = useState(EMPTY_POSTING_FORM);
   const [saving, setSaving] = useState(false);
+  // Skill keywords: the job's must-have / good-to-have skills in Resume Screening (ats_job_criteria).
+  const [must, setMust] = useState([]);
+  const [nice, setNice] = useState([]);
+  const [loadedKw, setLoadedKw] = useState({ must: [], nice: [] });
+  const [otherPlatform, setOtherPlatform] = useState([]);
 
   useEffect(() => {
     if (!show) return;
+    setMust([]); setNice([]); setLoadedKw({ must: [], nice: [] });
+    const others = (posting?.posted_on || []).filter((x) => !JOB_PLATFORMS.includes(x));
+    setOtherPlatform(others);
+    if (posting) {
+      getJobKeywords(posting.id).then((kw) => {
+        setMust(kw.must); setNice(kw.nice); setLoadedKw({ must: kw.must, nice: kw.nice });
+      });
+    }
     setForm(posting ? {
       title: posting.title, department: posting.department, location: posting.location,
       employment_type: posting.employment_type, experience_required: posting.experience_required,
       openings: posting.openings, description: posting.description, responsibilities: posting.responsibilities,
       requirements: posting.requirements, referral_bonus: posting.referral_bonus || '', closing_date: posting.closing_date || '',
+      posted_on: (posting.posted_on || []).filter((x) => JOB_PLATFORMS.includes(x)),
     } : EMPTY_POSTING_FORM);
   }, [show, posting]);
+
+  const togglePlatform = (pl) => setForm((f) => ({ ...f, posted_on: f.posted_on.includes(pl) ? f.posted_on.filter((x) => x !== pl) : [...f.posted_on, pl] }));
+
+  /** Fills the keyword boxes from the description typed above (what Resume Screening would suggest). */
+  const suggestKeywords = () => {
+    const c = suggestCriteriaFromJob(form);
+    const add = (list, more) => [...list, ...more.filter((m) => !list.some((x) => x.toLowerCase() === m.toLowerCase()))];
+    setMust((m) => add(m, c.must_have));
+    setNice((n) => add(n, c.nice_to_have.filter((x) => !must.some((m) => m.toLowerCase() === x.toLowerCase()))));
+    if (!c.must_have.length && !c.nice_to_have.length) showToast('No known skills found in the description — type them in', 'info');
+  };
 
   const handleSave = async () => {
     if (!form.title.trim()) return showToast('Job title is required', 'error');
@@ -47,12 +86,23 @@ function PostingModal({ show, onClose, posting, onSaved }) {
       requirements: form.requirements.trim(),
       referral_bonus: parseFloat(form.referral_bonus) || 0,
       closing_date: form.closing_date || null,
+      posted_on: cleanPlatforms([...form.posted_on, ...otherPlatform]),
     };
-    const { error } = posting
-      ? await updateJobPosting(posting.id, payload)
-      : await createJobPosting({ ...payload, tenant_id: tenant.id, created_by: profile.id });
+    let jobId = posting?.id;
+    if (posting) {
+      const { error } = await updateJobPosting(posting.id, payload);
+      if (error) { setSaving(false); return showToast('Failed to save posting: ' + error.message, 'error'); }
+    } else {
+      const { data, error } = await createJobPosting({ ...payload, tenant_id: tenant.id, created_by: profile.id });
+      if (error) { setSaving(false); return showToast('Failed to save posting: ' + error.message, 'error'); }
+      jobId = data.id;
+    }
+    // The keywords go into the job's screening criteria, so every ATS score counts them.
+    if (!sameList(must, loadedKw.must) || !sameList(nice, loadedKw.nice)) {
+      const { error: kwErr } = await saveJobKeywords(tenant.id, { ...payload, id: jobId }, { must, nice }, profile.id);
+      if (kwErr) showToast(`Posting saved, but the skill keywords could not be saved: ${kwErr.message}`, 'warning');
+    }
     setSaving(false);
-    if (error) return showToast('Failed to save posting: ' + error.message, 'error');
     showToast(posting ? 'Posting updated' : 'Job posting published', 'success');
     onSaved();
     onClose();
@@ -62,6 +112,10 @@ function PostingModal({ show, onClose, posting, onSaved }) {
     <Modal show={show} onClose={onClose} title={posting ? 'Edit Job Posting' : 'New Job Posting'} width="600px"
       footer={<>
         <button className="btn btn-outline" onClick={onClose}>Cancel</button>
+        <button className="btn btn-outline" disabled={!form.title.trim() || !form.description.trim()}
+          onClick={() => copyText(jobShareText(form, { company: tenant?.company_name, keywords: [...must, ...nice], applyUrl: careersUrl(tenant) }))}>
+          <i className="fas fa-copy" /> Copy for other platforms
+        </button>
         <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
           {saving ? <><div className="spinner" style={{ width: 16, height: 16, borderWidth: 2 }} /> Saving…</> : <><i className="fas fa-check" /> {posting ? 'Save' : 'Publish'}</>}
         </button>
@@ -111,6 +165,32 @@ function PostingModal({ show, onClose, posting, onSaved }) {
         <div className="form-group">
           <label className="form-label">Requirements</label>
           <textarea className="form-input" rows={3} value={form.requirements} onChange={(e) => setForm({ ...form, requirements: e.target.value })} />
+        </div>
+        <div className="form-group">
+          <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Skill keywords — must have</span>
+            <button type="button" className="btn btn-outline btn-sm" onClick={suggestKeywords} disabled={!form.description.trim() && !form.requirements.trim()}>
+              <i className="fas fa-wand-magic-sparkles" style={{ marginRight: 4 }} />Suggest from the description
+            </button>
+          </label>
+          <ChipInput value={must} onChange={setMust} suggestions={SKILL_LIBRARY.map((x) => x.name)} placeholder="e.g. Tally, GST returns, Hallmarking — Enter after each" />
+          <div className="form-hint">Resume Screening scores every candidate of this job on these (with the job description). Add your own words too.</div>
+        </div>
+        <div className="form-group">
+          <label className="form-label">Skill keywords — good to have</label>
+          <ChipInput value={nice} onChange={setNice} suggestions={SKILL_LIBRARY.map((x) => x.name)} placeholder="Extra points if the resume has them" />
+        </div>
+        <div className="form-group">
+          <label className="form-label">Also posted on</label>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {JOB_PLATFORMS.map((pl) => (
+              <button key={pl} type="button" className={`btn btn-sm ${form.posted_on.includes(pl) ? 'btn-primary' : 'btn-outline'}`} onClick={() => togglePlatform(pl)}>{pl}</button>
+            ))}
+          </div>
+          <div style={{ marginTop: 6 }}>
+            <ChipInput value={otherPlatform} onChange={setOtherPlatform} placeholder="Other platform — type and press Enter" max={8} />
+          </div>
+          <div className="form-hint">Where else this job is advertised. On Add Candidate, “Job Portal” candidates can be marked with the portal they came from.</div>
         </div>
         <div className="form-row">
           <div className="form-group">
@@ -267,21 +347,26 @@ export default function HiringPage() {
               <div className="card">
                 <div className="table-wrap">
                   <table>
-                    <thead><tr><th>Title</th><th>Department</th><th>Type</th><th>Openings</th><th>Status</th><th>Posted</th><th>Actions</th></tr></thead>
+                    <thead><tr><th>Title</th><th>Department</th><th>Type</th><th>Openings</th><th>Also posted on</th><th>Status</th><th>Posted</th><th>Actions</th></tr></thead>
                     <tbody>
                       {postings.length === 0 ? (
-                        <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 40 }}>No job postings yet.</td></tr>
+                        <tr><td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 40 }}>No job postings yet.</td></tr>
                       ) : postings.map((p) => (
                         <tr key={p.id}>
                           <td style={{ fontWeight: 600 }}>{p.title}</td>
                           <td>{p.department || '—'}</td>
                           <td>{p.employment_type}</td>
                           <td>{p.openings}</td>
+                          <td style={{ fontSize: 11 }}>{(p.posted_on || []).length ? p.posted_on.join(', ') : <span style={{ color: 'var(--text-muted)' }}>CrewCore only</span>}</td>
                           <td><span className={`badge ${POSTING_STATUS_BADGE[p.status] || 'badge'}`}>{p.status}</span></td>
                           <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{timeAgo(p.created_at)}</td>
                           <td>
                             <div style={{ display: 'flex', gap: 4 }}>
                               <button className="btn btn-outline btn-icon btn-sm" title="Edit" onClick={() => setPostingModal(p)}><i className="fas fa-edit" /></button>
+                              <button className="btn btn-outline btn-icon btn-sm" title="Copy for other platforms (Naukri, LinkedIn, WhatsApp…)" onClick={async () => {
+                                const kw = await getJobKeywords(p.id);
+                                copyText(jobShareText(p, { company: tenant?.company_name, keywords: [...kw.must, ...kw.nice], applyUrl: careersUrl(tenant) }));
+                              }}><i className="fas fa-copy" /></button>
                               {p.status !== 'Closed' ? (
                                 <button className="btn btn-outline btn-icon btn-sm" title="Close posting" onClick={() => handlePostingStatus(p, 'Closed')}><i className="fas fa-times-circle" /></button>
                               ) : (

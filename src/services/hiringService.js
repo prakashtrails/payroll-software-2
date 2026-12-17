@@ -1,6 +1,8 @@
 import { supabase } from '@/lib/supabase';
 import { escapeHtml } from '@/lib/helpers';
 import { notifyProfiles, notifyRoles, withHrRole } from './notificationService';
+import { STAGE_TO_STATUS } from '@/lib/recruitmentSop';
+import { cleanDetails } from '@/lib/ats/candidateDetails';
 
 export const JOB_TYPES = ['Full-time', 'Part-time', 'Contract', 'Internship'];
 export const REFERRAL_STATUSES = ['Submitted', 'Under Review', 'Shortlisted', 'Hired', 'Not Selected'];
@@ -10,37 +12,13 @@ export const RESUME_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 export const RESUME_ACCEPT = '.pdf,.doc,.docx';
 
 /**
- * Ordered pipeline stages mirroring Raniwala's recruitment SOP. `stage`
- * lives on `referrals` and is the single source of truth the Recruitment
- * Pipeline page drives; `status` (the older, flatter field ReferPage.jsx's
- * employee-facing view still reads) is kept in sync from `stage` via
- * STAGE_TO_STATUS below, exclusively through advanceReferralStage() — no
- * other code path should write `referrals.status` for a pipeline-tracked
- * candidate.
+ * Pipeline stages, their legacy `status` mapping and the SOP guide live in
+ * lib/recruitmentSop.js. `stage` on `referrals` is the single source of truth
+ * the Recruitment Pipeline page drives; `status` (the older, flatter field
+ * ReferPage.jsx's employee-facing view still reads) is kept in sync from
+ * `stage` exclusively through advanceReferralStage() below.
  */
-export const RECRUITMENT_STAGES = [
-  'Applied', 'Shortlisted', 'PI Round', 'Technical Interview', 'Final Interview',
-  'Document Collection', 'Background Verification', 'LOI & Police Verification',
-  'Offer Sent', 'Offer Accepted', 'Sent to Induction',
-];
-export const TERMINAL_STAGES = ['Rejected', 'Withdrawn'];
-export const ALL_STAGES = [...RECRUITMENT_STAGES, ...TERMINAL_STAGES];
-
-export const STAGE_TO_STATUS = {
-  Applied: 'Submitted',
-  Shortlisted: 'Shortlisted',
-  'PI Round': 'Under Review',
-  'Technical Interview': 'Under Review',
-  'Final Interview': 'Under Review',
-  'Document Collection': 'Under Review',
-  'Background Verification': 'Under Review',
-  'LOI & Police Verification': 'Under Review',
-  'Offer Sent': 'Under Review',
-  'Offer Accepted': 'Under Review',
-  'Sent to Induction': 'Hired',
-  Rejected: 'Not Selected',
-  Withdrawn: 'Not Selected',
-};
+export { RECRUITMENT_STAGES, TERMINAL_STAGES, ALL_STAGES, STAGE_TO_STATUS } from '@/lib/recruitmentSop';
 
 export const BGV_STATUSES = ['Not Started', 'In Progress', 'Consent Pending', 'Verified', 'Discrepancy Found'];
 export const POLICE_VERIFICATION_STATUSES = ['Not Started', 'LOI Shared', 'In Progress', 'Completed'];
@@ -228,6 +206,16 @@ export async function assignRecruiter(tenantId, headcountRequestId, recruiterId,
       relatedId: headcountRequestId,
     });
   }
+  return { error };
+}
+
+/**
+ * MRF step 3 "Position request received": the assigned recruiter (or an
+ * admin) acknowledges the requisition. Goes through an RPC because only
+ * admins may update headcount_requests directly (20261212_2).
+ */
+export async function acknowledgePosition(headcountRequestId) {
+  const { error } = await supabase.rpc('acknowledge_headcount_request', { p_id: headcountRequestId });
   return { error };
 }
 
@@ -420,7 +408,32 @@ export async function addCandidate(tenantId, addedBy, payload, resumeFile = null
     resume_file_path: resumePath || payload.resume_file_path || null,
     stage: 'Applied',
     status: 'Submitted',
+    // Essentials read from the resume and checked by HR (20261216_1); left out when there are none,
+    // so adding a candidate still works before that migration is applied.
+    ...(payload.candidate_details && Object.keys(cleanDetails(payload.candidate_details)).length
+      ? { candidate_details: cleanDetails(payload.candidate_details) } : {}),
   });
+}
+
+/**
+ * HR corrects a candidate's name, contact or details (Recruitment Pipeline →
+ * Manage → Candidate details). Only the keys given change.
+ */
+export async function updateCandidate(referralId, { candidate_name, candidate_email, candidate_phone, candidate_details } = {}) {
+  const patch = {};
+  if (candidate_name !== undefined) patch.candidate_name = String(candidate_name).trim().slice(0, 100);
+  if (candidate_email !== undefined) patch.candidate_email = String(candidate_email).trim().toLowerCase();
+  if (candidate_phone !== undefined) patch.candidate_phone = String(candidate_phone).replace(/\D/g, '').slice(-10);
+  if (candidate_details !== undefined) patch.candidate_details = cleanDetails(candidate_details);
+  const { error } = await supabase.from('referrals').update(patch).eq('id', referralId);
+  return { error };
+}
+
+/** HR's own order of a job's candidates (referrals.hr_rank): saves only the ranks that changed. */
+export async function saveHrRanks(updates) {
+  const results = await Promise.all(updates.map((u) => supabase.from('referrals').update({ hr_rank: u.hr_rank }).eq('id', u.id)));
+  const failed = results.find((r) => r.error);
+  return { error: failed?.error || null };
 }
 
 export async function saveCareersSettings(tenantId, { careers_enabled, careers_slug, careers_intro }) {

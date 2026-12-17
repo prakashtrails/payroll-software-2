@@ -21,6 +21,9 @@
 import JSZip from 'jszip';
 import { LETTER_FIELDS, esc } from './hrLetters.js';
 
+// The PIP letter and the PIP Review Record share the PIP's dates.
+const isPipType = (type) => type === 'pip' || type === 'pip_review';
+
 // ── A small XML reader (Word's XML is machine-written and well formed) ──────
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e) => {
@@ -354,8 +357,8 @@ function fieldFor(label, where, type, state, { exactKey = false } = {}) {
     if (state.dateUsed) return null;
     state.dateUsed = true;
   }
-  if (key === 'PERIOD') key = type === 'pip' ? 'pip_start' : 'period_from';
-  if (type === 'pip' && key === 'period_from') key = 'pip_start';
+  if (key === 'PERIOD') key = isPipType(type) ? 'pip_start' : 'period_from';
+  if (isPipType(type) && key === 'period_from') key = 'pip_start';
   return LETTER_FIELDS[type]?.some((f) => f.key === key) ? key : null;
 }
 
@@ -433,12 +436,12 @@ function fillLine(line, ctx) {
     const before = text.slice(Math.max(0, m.index - 30), m.index);
     const after = text.slice(m.index + m[0].length, m.index + m[0].length + 12);
     let key = null;
-    if (type === 'pip' && /^[\s\u00a0]*-?[\s\u00a0]*days?\b/i.test(after)) key = 'pip_duration_days';
-    else if (/\b(from|w\.?\s?e\.?\s?f\.?|effective)[\s\u00a0]*[:：]?[\s\u00a0]*$/i.test(before)) key = type === 'pip' ? 'pip_start' : 'period_from';
+    if (isPipType(type) && /^[\s\u00a0]*-?[\s\u00a0]*days?\b/i.test(after)) key = 'pip_duration_days';
+    else if (/\b(from|w\.?\s?e\.?\s?f\.?|effective)[\s\u00a0]*[:：]?[\s\u00a0]*$/i.test(before)) key = isPipType(type) ? 'pip_start' : 'period_from';
     else if (/\b(to|till|until|through)[\s\u00a0]*[:：]?[\s\u00a0]*$/i.test(before)) {
-      const start = type === 'pip' ? 'pip_start' : 'period_from';
-      if (ctx.assigned.has(start) || new RegExp(`\\{\\{${start}\\}\\}`).test(before)) key = type === 'pip' ? 'pip_end' : 'period_to';
-    } else if (type === 'attendance_warning' && /\bby[\s\u00a0]*$/i.test(before)) key = 'reply_by';
+      const start = isPipType(type) ? 'pip_start' : 'period_from';
+      if (ctx.assigned.has(start) || new RegExp(`\\{\\{${start}\\}\\}`).test(before)) key = isPipType(type) ? 'pip_end' : 'period_to';
+    } else if (LETTER_FIELDS[type]?.some((f) => f.key === 'reply_by') && /\bby[\s\u00a0]*$/i.test(before)) key = 'reply_by';
     return key ? { from: m.index, to: m.index + m[0].length, text: put(key) } : null;
   });
   return line;
@@ -522,6 +525,9 @@ const LIST_SPOTS = {
   pip: { key: 'performance_concerns', heading: /areas?\s+(?:of\s+)?(?:improvement|concern)|performance\s+(?:concerns|gaps|issues|deficienc)|concerns?\s+identified|improvement\s+areas/i },
   attendance_warning: { key: 'attendance_details', heading: /attendance\s+(?:details|record|summary|dates)|details\s+of\s+(?:absence|attendance)|dates?\s+of\s+absence/i },
 };
+LIST_SPOTS.pip_review = LIST_SPOTS.pip;
+LIST_SPOTS.warning_first = LIST_SPOTS.attendance_warning;
+LIST_SPOTS.warning_final = LIST_SPOTS.attendance_warning;
 
 function placeList(blocks, type, filled, notes) {
   const spot = LIST_SPOTS[type];

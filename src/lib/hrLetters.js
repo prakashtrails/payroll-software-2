@@ -9,6 +9,15 @@
 // clients, the browser's print-to-PDF and the app (expo-print + its own
 // reader in D:\CrewCore\lib\letterHtml.ts).
 
+// 14 Dec 2026 (Raniwala): the PIP letter goes to the employee only (their
+// reporting manager in cc) and no longer carries the acknowledgement or the
+// manager's review record; the review record is its own letter, the "PIP
+// Review Record", sent to the reporting manager as the second phase of the
+// PIP. The warning letter is now two letters (Raniwala's formats of 14 Dec
+// 2026): the Verbal Warning Letter (first warning) and the Written Warning
+// Letter (final warning). 'attendance_warning' is the single warning letter issued before
+// that: it is kept so those letters still show and can be emailed again,
+// but it is no longer offered for new letters (legacy).
 export const LETTER_TYPES = {
   pip: {
     key: 'pip',
@@ -16,6 +25,33 @@ export const LETTER_TYPES = {
     short: 'PIP',
     subject: 'Performance Improvement Plan (PIP)',
     notifyTitle: 'Performance Improvement Plan',
+    icon: 'fa-chart-line',
+  },
+  pip_review: {
+    key: 'pip_review',
+    label: 'PIP Review Record (to Reporting Manager)',
+    short: 'PIP Review',
+    subject: 'PIP Review Record',
+    notifyTitle: 'PIP Review Record',
+    icon: 'fa-clipboard-check',
+    // Sent to the employee's reporting manager, about the employee.
+    toManager: true,
+  },
+  warning_first: {
+    key: 'warning_first',
+    label: 'Verbal Warning Letter (First Warning)',
+    short: 'Verbal Warning',
+    subject: 'First Warning (Verbal) – Irregular Attendance',
+    notifyTitle: 'Verbal Warning Letter',
+    icon: 'fa-triangle-exclamation',
+  },
+  warning_final: {
+    key: 'warning_final',
+    label: 'Written Warning Letter (Final Warning)',
+    short: 'Written Warning',
+    subject: 'Written Warning – Irregular Attendance',
+    notifyTitle: 'Written Warning Letter',
+    icon: 'fa-circle-exclamation',
   },
   attendance_warning: {
     key: 'attendance_warning',
@@ -23,9 +59,30 @@ export const LETTER_TYPES = {
     short: 'Attendance Warning',
     subject: 'Warning Letter – Irregular Attendance',
     notifyTitle: 'Attendance Warning Letter',
+    icon: 'fa-user-clock',
+    legacy: true,
   },
 };
+/** Every type, old ones included (filters, display). */
 export const LETTER_TYPE_KEYS = Object.keys(LETTER_TYPES);
+/** The types HR can issue and edit the format of. */
+export const ISSUABLE_TYPE_KEYS = LETTER_TYPE_KEYS.filter((k) => !LETTER_TYPES[k].legacy);
+/** The letter choices on the Issue tab, in two groups. */
+export const LETTER_GROUPS = [
+  { key: 'pip', label: 'Performance Improvement Plan', types: ['pip', 'pip_review'] },
+  { key: 'warning', label: 'Warning Letters', types: ['warning_first', 'warning_final'] },
+];
+
+const WARNING_TYPES = new Set(['attendance_warning', 'warning_first', 'warning_final']);
+/** An attendance warning letter (first, final or the old single one). */
+export const isWarningType = (type) => WARNING_TYPES.has(type);
+/** The letter that records the verbal warning, for the Written Warning's "given to you on". */
+export const FIRST_WARNING_TYPES = ['warning_first'];
+
+export const REVIEW_STAGES = ['Initial Review', 'Mid-Period Review', 'Final Review'];
+
+/** The letter icon (Font Awesome class). */
+export const letterIcon = (type) => LETTER_TYPES[type]?.icon || 'fa-envelope';
 
 // Company letterheads. Raniwala's is the A4 page from their PIP format
 // (public/letterheads/raniwala-a4.png), with the logo and the address block
@@ -59,25 +116,34 @@ const COMMON_FIELDS = [
   { key: 'signatory_name', label: 'Signatory Name' },
   { key: 'signatory_designation', label: 'Signatory Designation' },
 ];
+const PIP_FIELDS = [
+  { key: 'pip_duration_days', label: 'PIP Duration (days)' },
+  { key: 'pip_start', label: 'PIP Start Date' },
+  { key: 'pip_end', label: 'PIP End Date' },
+  { key: 'performance_concerns', label: 'Performance Concerns (list)' },
+];
+const ATTENDANCE_FIELDS = [
+  { key: 'period_from', label: 'Period From' },
+  { key: 'period_to', label: 'Period To' },
+  { key: 'absent_days', label: 'Absent Days' },
+  { key: 'late_days', label: 'Late Arrivals' },
+  { key: 'mispunch_days', label: 'Mispunch Days' },
+  { key: 'half_days', label: 'Half Days' },
+  { key: 'attendance_details', label: 'Attendance Dates (list)' },
+  { key: 'reply_by', label: 'Reply By Date' },
+];
 export const LETTER_FIELDS = {
-  pip: [
+  pip: [...COMMON_FIELDS, ...PIP_FIELDS],
+  pip_review: [
     ...COMMON_FIELDS,
-    { key: 'pip_duration_days', label: 'PIP Duration (days)' },
-    { key: 'pip_start', label: 'PIP Start Date' },
-    { key: 'pip_end', label: 'PIP End Date' },
-    { key: 'performance_concerns', label: 'Performance Concerns (list)' },
+    ...PIP_FIELDS,
+    { key: 'pip_letter_date', label: 'PIP Letter Date' },
+    { key: 'review_stage', label: 'Review Stage' },
+    { key: 'review_by', label: 'Return Review By' },
   ],
-  attendance_warning: [
-    ...COMMON_FIELDS,
-    { key: 'period_from', label: 'Period From' },
-    { key: 'period_to', label: 'Period To' },
-    { key: 'absent_days', label: 'Absent Days' },
-    { key: 'late_days', label: 'Late Arrivals' },
-    { key: 'mispunch_days', label: 'Mispunch Days' },
-    { key: 'half_days', label: 'Half Days' },
-    { key: 'attendance_details', label: 'Attendance Dates (list)' },
-    { key: 'reply_by', label: 'Reply By Date' },
-  ],
+  warning_first: [...COMMON_FIELDS, ...ATTENDANCE_FIELDS, { key: 'verbal_warning_date', label: 'Verbal Warning Date' }],
+  warning_final: [...COMMON_FIELDS, ...ATTENDANCE_FIELDS, { key: 'verbal_warning_date', label: 'Verbal Warning Date' }],
+  attendance_warning: [...COMMON_FIELDS, ...ATTENDANCE_FIELDS],
 };
 
 // Fields that are already HTML (built here, escaped piece by piece).
@@ -100,6 +166,22 @@ export function renderLetter(templateHtml, fields) {
     return HTML_FIELDS.has(key) ? String(v) : esc(v);
   });
 }
+
+/**
+ * The fields of a blank template (16 Dec 2026): every detail a line to fill
+ * in by hand, the company's name printed, and a few empty lines for the
+ * areas of improvement.
+ */
+export function blankLetterFields(type, { companyName = '' } = {}) {
+  const fields = Object.fromEntries((LETTER_FIELDS[type] || []).map((f) => [f.key, '']));
+  fields.company_name = companyName;
+  if ('performance_concerns' in fields) fields.performance_concerns = `<ul>${'<li>____________________________________________________________</li>'.repeat(4)}</ul>`;
+  if ('attendance_details' in fields) fields.attendance_details = '<p><strong>Dates:</strong> ____________________________________________________________</p>';
+  return fields;
+}
+
+/** A company's format as a blank template, to print or fill in by hand. */
+export const blankLetterHtml = (templateHtml, type, opts) => renderLetter(templateHtml, blankLetterFields(type, opts));
 
 /** Placeholders a template uses that the letter type does not fill. */
 export function unknownPlaceholders(templateHtml, type) {
@@ -124,6 +206,18 @@ export function addDays(ds, n) {
 
 /** Last day of a PIP that starts on `start` and runs `days` days (start counts). */
 export const pipEndDate = (start, days) => (start && days > 0 ? addDays(start, Math.round(days) - 1) : '');
+
+/** Whole days from `a` to `b` ('YYYY-MM-DD'). */
+export function daysBetween(a, b) {
+  const t = (ds) => { const [y, m, d] = ds.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((t(b) - t(a)) / 86400000);
+}
+
+/** 'DD/MM/YYYY' (how letters store their dates) → 'YYYY-MM-DD'; '' if not one. */
+export function isoFromLetterDate(s) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(s || '').trim());
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
+}
 
 // ── Performance concerns ───────────────────────────────────────────────────
 /** Text box → list of concerns (one per line, bullets/numbers stripped). */
@@ -202,6 +296,16 @@ export function buildLetterFields({ type, emp, managerName = '', companyName = '
     fields.pip_start = fmtLetterDate(common.pip_start);
     fields.pip_end = fmtLetterDate(pipEndDate(common.pip_start, days));
     fields.performance_concerns = concernsHtml(own.concerns);
+  } else if (type === 'pip_review') {
+    // The PIP the review is for: own.pip = { start, end, letterDate } (ISO dates).
+    const pip = own.pip || {};
+    fields.pip_duration_days = pip.start && pip.end ? String(daysBetween(pip.start, pip.end) + 1) : '';
+    fields.pip_start = fmtLetterDate(pip.start);
+    fields.pip_end = fmtLetterDate(pip.end);
+    fields.pip_letter_date = fmtLetterDate(pip.letterDate);
+    fields.performance_concerns = concernsHtml(own.concerns);
+    fields.review_stage = common.review_stage || '';
+    fields.review_by = fmtLetterDate(common.review_by);
   } else {
     const n = (v) => (v === '' || v == null ? '0' : String(v));
     fields.period_from = fmtLetterDate(common.period_from);
@@ -212,6 +316,7 @@ export function buildLetterFields({ type, emp, managerName = '', companyName = '
     fields.half_days = n(own.halfDay);
     fields.attendance_details = own.detailsHtml || '';
     fields.reply_by = fmtLetterDate(common.reply_by);
+    if (type === 'warning_first' || type === 'warning_final') fields.verbal_warning_date = fmtLetterDate(own.verbalWarning);
   }
   return fields;
 }
@@ -227,9 +332,18 @@ export function validateBatch({ type, common, employees, own }) {
     if (!(d >= 1 && d <= 365)) errs.push('PIP duration must be 1 to 365 days.');
     const missing = (employees || []).filter((e) => concernLines(own?.[e.id]?.concerns).length === 0);
     if (missing.length) errs.push(`Add at least one performance concern for: ${missing.map(fullName).join(', ')}.`);
+  } else if (type === 'pip_review') {
+    if (!common?.review_stage) errs.push('Choose the review stage.');
+    const noManager = (employees || []).filter((e) => !own?.[e.id]?.recipient);
+    if (noManager.length) errs.push(`No reporting manager to send the review to for: ${noManager.map(fullName).join(', ')}. Set their reporting manager on the employee profile first.`);
   } else {
     if (!common?.period_from || !common?.period_to) errs.push('Set the attendance period.');
     else if (common.period_from > common.period_to) errs.push('The attendance period ends before it starts.');
+    // Both of Raniwala's warning letters state the day the verbal warning was given.
+    if (type === 'warning_first' || type === 'warning_final') {
+      const missing = (employees || []).filter((e) => !own?.[e.id]?.verbalWarning);
+      if (missing.length) errs.push(`Set the verbal warning date for: ${missing.map(fullName).join(', ')}.`);
+    }
   }
   return errs;
 }
@@ -372,7 +486,11 @@ const EMPLOYEE_DETAILS = [
 const SIGNATORY = `<p style="margin-top:22px"><strong>For {{company_name}}</strong></p>
 <p><br><br>Authorised Signatory<br>Name: {{signatory_name}}<br>Designation: {{signatory_designation}}<br>Date: {{letter_date}}</p>`;
 
-// Raniwala's PIP format (PIP -Format.docx, 7 Dec 2026), word for word.
+// Raniwala's PIP format (PIP -Format.docx, 7 Dec 2026), word for word up to
+// the signatory. Since 14 Dec 2026 the employee's letter stops there: no
+// employee acknowledgement form (the employee acknowledges in the CrewCore
+// app) and no review record — that is the separate PIP Review Record below,
+// sent to the reporting manager.
 const PIP_TEMPLATE = `<h2 style="text-align:center;text-decoration:underline">PERFORMANCE IMPROVEMENT PLAN (PIP)</h2>
 <p style="text-align:right"><strong>Date:</strong> {{letter_date}}</p>
 <p><strong><u>Employee Details</u></strong></p>
@@ -406,13 +524,25 @@ ${DETAILS([...EMPLOYEE_DETAILS, ['PIP Duration', '{{pip_duration_days}} Days'], 
 <p>Successful completion of the PIP will be based on demonstrating satisfactory, measurable and sustained improvement in the identified areas and meeting the expected performance standards of your role.</p>
 <p>Please note that failure to demonstrate the required improvement during or by the end of the PIP period may result in further management action, up to and including termination of employment, in accordance with applicable company policies and terms of employment.</p>
 <p>We encourage you to treat this plan as an opportunity to address the identified gaps, improve your performance and meet the expectations of your role.</p>
-<p>Please sign below as acknowledgement of receipt and understanding of this Performance Improvement Plan.</p>
-${SIGNATORY}
-<hr>
-<p style="text-align:center"><strong><u>EMPLOYEE ACKNOWLEDGEMENT</u></strong></p>
-<p>I acknowledge receipt of this Performance Improvement Plan and understand the performance concerns, expectations and improvement requirements communicated to me. My signature confirms receipt and acknowledgement of the plan.</p>
-<p><strong>Employee Name:</strong> {{employee_name}}<br><strong>Employee ID:</strong> {{employee_id}}<br><strong>Employee Signature:</strong> __________________________<br><strong>Date:</strong> __________________________</p>
-<p style="text-align:center;margin-top:18px"><strong><u>REVIEW RECORD (To be completed by Reporting Manager / HR)</u></strong></p>
+<p>Please acknowledge receipt of this Performance Improvement Plan in the CrewCore app (My Letters).</p>
+${SIGNATORY}`;
+
+// The second phase of a PIP (14 Dec 2026): the review record that used to be
+// at the foot of the PIP letter, now sent on its own to the employee's
+// reporting manager to fill in at each review and return to HR. The employee
+// does not get it.
+const PIP_REVIEW_TEMPLATE = `<h2 style="text-align:center;text-decoration:underline">PIP REVIEW RECORD</h2>
+<p style="text-align:center"><strong>(To be completed by Reporting Manager / HR)</strong></p>
+<p style="text-align:right"><strong>Date:</strong> {{letter_date}}</p>
+<p><strong><u>Employee Details</u></strong></p>
+${DETAILS([...EMPLOYEE_DETAILS, ['PIP Letter Dated', '{{pip_letter_date}}'], ['PIP Duration', '{{pip_duration_days}} Days'], ['PIP Period', '{{pip_start}} to {{pip_end}}']])}
+<p style="margin-top:12px"><strong>Subject: PIP Review Record – {{review_stage}}</strong></p>
+<p>Dear {{reporting_manager}},</p>
+<p>{{employee_name}} has been placed on a {{pip_duration_days}}-day Performance Improvement Plan (PIP) from {{pip_start}} to {{pip_end}}, with you as the Reporting Manager monitoring the plan.</p>
+<p>Please review {{employee_name}}'s progress against the areas of improvement below for the <strong>{{review_stage}}</strong>, record your remarks in the review record and return it to HR by <strong>{{review_by}}</strong>.</p>
+<p><strong>Areas of Improvement Identified</strong></p>
+<div>{{performance_concerns}}</div>
+<p style="text-align:center;margin-top:18px"><strong><u>REVIEW RECORD</u></strong></p>
 <table ${TBL}>
 <tr><th>Review Stage</th><th>Review Date</th><th>Remarks / Progress</th></tr>
 <tr><td>Initial Review</td><td>__________</td><td>__________</td></tr>
@@ -423,10 +553,34 @@ ${SIGNATORY}
 <p>[ ] Improvement Satisfactory – PIP Successfully Completed<br>[ ] Improvement Unsatisfactory – Further Management Action Required</p>
 <p><strong>Reporting Manager's Remarks:</strong></p>
 <p>______________________________________________________________</p>
-<p><strong>Reporting Manager's Signature:</strong> __________________<br><strong>HR Representative:</strong> __________________<br><strong>Date:</strong> __________________</p>`;
+<p><strong>Reporting Manager's Signature:</strong> __________________<br><strong>HR Representative:</strong> __________________<br><strong>Date:</strong> __________________</p>
+${SIGNATORY}`;
 
-// No Raniwala format was supplied for this one (7 Dec 2026): written in the
-// same style as their PIP letter. HR can change any of it on the Templates tab.
+const ATTENDANCE_TABLE = `<table ${TBL}>
+<tr><th style="text-align:left">Particulars</th><th>Days</th></tr>
+<tr><td>Absent without approved leave</td><td style="text-align:center">{{absent_days}}</td></tr>
+<tr><td>Late arrivals</td><td style="text-align:center">{{late_days}}</td></tr>
+<tr><td>Mispunch (missing punch)</td><td style="text-align:center">{{mispunch_days}}</td></tr>
+<tr><td>Half days</td><td style="text-align:center">{{half_days}}</td></tr>
+</table>
+<div style="margin-top:8px">{{attendance_details}}</div>`;
+
+const ADVISED = `<p><strong>You are hereby advised to:</strong></p>
+<ul>
+<li>Report to work on time as per your shift timings and mark your attendance correctly every day.</li>
+<li>Apply for leave in advance and obtain approval from your Reporting Manager before availing it.</li>
+<li>Inform your Reporting Manager / HR immediately in case of any emergency.</li>
+<li>Regularise any missing punch within the time allowed by the company.</li>
+</ul>`;
+
+const ACKNOWLEDGEMENT = (what) => `<hr>
+<p style="text-align:center"><strong><u>EMPLOYEE ACKNOWLEDGEMENT</u></strong></p>
+<p>I acknowledge receipt of this ${what} and understand the attendance concerns and expectations communicated to me.</p>
+<p><strong>Employee Name:</strong> {{employee_name}}<br><strong>Employee ID:</strong> {{employee_id}}<br><strong>Employee Signature:</strong> __________________________<br><strong>Date:</strong> __________________________</p>`;
+
+// No Raniwala format was supplied for the warning letters (7 Dec 2026):
+// written in the same style as their PIP letter. HR can change any of it on
+// the Letter Formats tab.
 const ATTENDANCE_TEMPLATE = `<h2 style="text-align:center;text-decoration:underline">ATTENDANCE WARNING LETTER</h2>
 <p style="text-align:right"><strong>Date:</strong> {{letter_date}}</p>
 <p><strong><u>Employee Details</u></strong></p>
@@ -435,34 +589,132 @@ ${DETAILS(EMPLOYEE_DETAILS)}
 <p>Dear {{employee_name}},</p>
 <p><strong>This letter serves as a formal warning regarding your irregular attendance during the period from {{period_from}} to {{period_to}}.</strong></p>
 <p>As per the attendance records of the company, the following irregularities have been observed against your name:</p>
-<table ${TBL}>
-<tr><th style="text-align:left">Particulars</th><th>Days</th></tr>
-<tr><td>Absent without approved leave</td><td style="text-align:center">{{absent_days}}</td></tr>
-<tr><td>Late arrivals</td><td style="text-align:center">{{late_days}}</td></tr>
-<tr><td>Mispunch (missing punch)</td><td style="text-align:center">{{mispunch_days}}</td></tr>
-<tr><td>Half days</td><td style="text-align:center">{{half_days}}</td></tr>
-</table>
-<div style="margin-top:8px">{{attendance_details}}</div>
+${ATTENDANCE_TABLE}
 <p>Regular and punctual attendance is an essential condition of your employment. Your attendance during the above period is not in line with the company's attendance policy and affects the working of your team and department.</p>
-<p><strong>You are hereby advised to:</strong></p>
-<ul>
-<li>Report to work on time as per your shift timings and mark your attendance correctly every day.</li>
-<li>Apply for leave in advance and obtain approval from your Reporting Manager before availing it.</li>
-<li>Inform your Reporting Manager / HR immediately in case of any emergency.</li>
-<li>Regularise any missing punch within the time allowed by the company.</li>
-</ul>
+${ADVISED}
 <p>Please note that any further instance of unauthorised absence, late arrival or attendance irregularity may lead to deduction of salary as per the company's policy and further disciplinary action, up to and including termination of employment, in accordance with applicable company policies and terms of employment.</p>
 <p>You are requested to give your written explanation, if any, to HR by {{reply_by}}, and to treat this letter as an opportunity to improve your attendance.</p>
 ${SIGNATORY}
-<hr>
-<p style="text-align:center"><strong><u>EMPLOYEE ACKNOWLEDGEMENT</u></strong></p>
-<p>I acknowledge receipt of this Attendance Warning Letter and understand the attendance concerns and expectations communicated to me.</p>
-<p><strong>Employee Name:</strong> {{employee_name}}<br><strong>Employee ID:</strong> {{employee_id}}<br><strong>Employee Signature:</strong> __________________________<br><strong>Date:</strong> __________________________</p>`;
+${ACKNOWLEDGEMENT('Attendance Warning Letter')}`;
+
+const FIRST_WARNING_TEMPLATE = `<h2 style="text-align:center;text-decoration:underline">FIRST WARNING LETTER</h2>
+<p style="text-align:right"><strong>Date:</strong> {{letter_date}}</p>
+<p><strong><u>Employee Details</u></strong></p>
+${DETAILS(EMPLOYEE_DETAILS)}
+<p style="margin-top:12px"><strong>Subject: First Warning – Irregular Attendance</strong></p>
+<p>Dear {{employee_name}},</p>
+<p><strong>This letter serves as a first formal warning regarding your irregular attendance during the period from {{period_from}} to {{period_to}}.</strong> A verbal warning was given to you on {{verbal_warning_date}}, and this letter records it.</p>
+<p>As per the attendance records of the company, the following irregularities have been observed against your name:</p>
+${ATTENDANCE_TABLE}
+<p>Regular and punctual attendance is an essential condition of your employment. Your attendance during the above period is not in line with the company's attendance policy and affects the working of your team and department.</p>
+${ADVISED}
+<p>Please note that if your attendance does not improve, a Final Warning Letter will be issued, and any further instance of unauthorised absence, late arrival or attendance irregularity may lead to deduction of salary as per the company's policy and further disciplinary action, up to and including termination of employment, in accordance with applicable company policies and terms of employment.</p>
+<p>You are requested to give your written explanation, if any, to HR by {{reply_by}}, and to treat this letter as an opportunity to improve your attendance.</p>
+${SIGNATORY}
+${ACKNOWLEDGEMENT('First Warning Letter')}`;
+
+const FINAL_WARNING_TEMPLATE = `<h2 style="text-align:center;text-decoration:underline">FINAL WARNING LETTER</h2>
+<p style="text-align:right"><strong>Date:</strong> {{letter_date}}</p>
+<p><strong><u>Employee Details</u></strong></p>
+${DETAILS(EMPLOYEE_DETAILS)}
+<p style="margin-top:12px"><strong>Subject: Final Warning – Irregular Attendance</strong></p>
+<p>Dear {{employee_name}},</p>
+<p>You were given a verbal warning on {{verbal_warning_date}} regarding your irregular attendance and were advised to improve it.</p>
+<p><strong>Despite that warning, your attendance has not improved. This letter serves as a FINAL WARNING regarding your irregular attendance during the period from {{period_from}} to {{period_to}}.</strong></p>
+<p>As per the attendance records of the company, the following irregularities have been observed against your name:</p>
+${ATTENDANCE_TABLE}
+<p>Your continued irregular attendance is a serious breach of the company's attendance policy and of the terms of your employment.</p>
+${ADVISED}
+<p><strong>Please note that this is your final warning. Any further instance of unauthorised absence, late arrival or attendance irregularity will lead to strict disciplinary action, which may include termination of your employment without any further warning, in accordance with applicable company policies and terms of employment.</strong></p>
+<p>You are requested to give your written explanation, if any, to HR by {{reply_by}}.</p>
+${SIGNATORY}
+${ACKNOWLEDGEMENT('Final Warning Letter')}`;
+
+// ── Raniwala's warning formats (14 Dec 2026), word for word ───────────────
+// "Attendance Verbal Warning - Format.docx" (first warning) and "Attendance
+// Written Warning - Format.docx" (final warning). They carry Raniwala's own
+// late-arrival policy, so they are Raniwala's defaults only; other companies
+// keep the general formats above. Table headings are shaded as in the Word
+// files.
+const SHADE = 'style="background:#f8ecd9"';
+const RJ_DETAILS = `<table ${TBL}>
+${EMPLOYEE_DETAILS.map(([label, key]) => `<tr><td ${SHADE}><strong>${label}</strong></td><td><strong>${key}</strong></td></tr>`).join('\n')}
+</table>`;
+const RJ_ATTENDANCE_TABLE = `<table ${TBL}>
+<tr><th ${SHADE}>Particulars</th><th ${SHADE}>Days</th></tr>
+<tr><td><strong>Absent without approved leave</strong></td><td style="text-align:center"><strong>{{absent_days}}</strong></td></tr>
+<tr><td><strong>Late arrivals</strong></td><td style="text-align:center"><strong>{{late_days}}</strong></td></tr>
+<tr><td><strong>Mispunch (missing punch)</strong></td><td style="text-align:center"><strong>{{mispunch_days}}</strong></td></tr>
+<tr><td><strong>Half days</strong></td><td style="text-align:center"><strong>{{half_days}}</strong></td></tr>
+</table>
+<div style="margin-top:8px">{{attendance_details}}</div>`;
+const RJ_LATE_POLICY = `<p><strong>Late Arrival / Early Departure Policy</strong></p>
+<p>A 5-minute grace period for late arrival / early departure is allowed up to 3 times a month, which will be waived off. Beyond 3 instances, deductions apply as follows:</p>
+<table ${TBL}>
+<tr><th ${SHADE}>Late instances in a month</th><th ${SHADE}>Deduction</th></tr>
+<tr><td><strong>Up to 3 (within the 5-minute grace period)</strong></td><td><strong>Waived off</strong></td></tr>
+<tr><td><strong>4 to 6</strong></td><td><strong>0.5 day</strong></td></tr>
+<tr><td><strong>7 to 9</strong></td><td><strong>1 day</strong></td></tr>
+<tr><td><strong>Beyond 9</strong></td><td><strong>Every additional late is marked as a half day and deducted accordingly</strong></td></tr>
+</table>
+<p style="margin-top:8px">Repeated occurrences may also lead to warning letters and disciplinary action, as per company policy.</p>`;
+const RJ_ATTENDANCE_NOTE = `<p>Regular and punctual attendance is an essential condition of your employment. Your attendance during the above period is not in line with the company's attendance policy and affects the working of your team and department.</p>`;
+const RJ_REPLY = `<p>You are requested to give your written explanation, if any, to HR by {{reply_by}}, and to treat this letter as an opportunity to improve your attendance.</p>`;
+const RJ_HEAD = (title, subject) => `<h2 style="text-align:center">${title}</h2>
+<p style="text-align:right"><strong>Date:</strong> {{letter_date}}</p>
+<p><strong>Employee Details</strong></p>
+${RJ_DETAILS}
+<p style="margin-top:12px"><strong>Subject: ${subject}</strong></p>
+<p>Dear {{employee_name}},</p>`;
+
+const RANIWALA_VERBAL_WARNING_TEMPLATE = `${RJ_HEAD('VERBAL WARNING LETTER (FIRST WARNING)', 'First Warning (Verbal) for Irregular Attendance')}
+<p>This is your first warning regarding your irregular attendance during the period from {{period_from}} to {{period_to}}. A verbal warning was given to you on {{verbal_warning_date}}, as your late arrivals exceeded 3 in a month, and this letter records it.</p>
+<p>As per the attendance records of the company, the following irregularities have been observed against your name:</p>
+${RJ_ATTENDANCE_TABLE}
+${RJ_ATTENDANCE_NOTE}
+${RJ_LATE_POLICY}
+${ADVISED}
+<p>Please note that in future, deductions may apply as per company policy for late arrival or attendance irregularity. Repeated occurrences may also lead to a written warning and disciplinary action.</p>
+${RJ_REPLY}
+${SIGNATORY}
+${ACKNOWLEDGEMENT('Verbal Warning Letter')}`;
+
+const RANIWALA_WRITTEN_WARNING_TEMPLATE = `${RJ_HEAD('ATTENDANCE WARNING LETTER', 'Warning Letter for Irregular Attendance')}
+<p>This letter serves as a formal warning regarding your irregular attendance during the period from {{period_from}} to {{period_to}}. Your late arrivals have exceeded 3 in a month. A verbal warning on this matter was given to you on {{verbal_warning_date}}.</p>
+<p>As per the attendance records of the company, the following irregularities have been observed against your name:</p>
+${RJ_ATTENDANCE_TABLE}
+${RJ_ATTENDANCE_NOTE}
+${RJ_LATE_POLICY}
+${ADVISED}
+<p>Please note that any further instance of unauthorised absence, late arrival or attendance irregularity may lead to deduction of salary as per the company's policy and further disciplinary action, up to and including termination of employment, in accordance with applicable company policies and terms of employment.</p>
+${RJ_REPLY}
+${SIGNATORY}
+${ACKNOWLEDGEMENT('Attendance Warning Letter')}`;
+
+/** A company's own built-in formats, by letterhead (over DEFAULT_TEMPLATES). */
+export const COMPANY_TEMPLATES = {
+  raniwala: {
+    warning_first: RANIWALA_VERBAL_WARNING_TEMPLATE,
+    warning_final: RANIWALA_WRITTEN_WARNING_TEMPLATE,
+  },
+};
+
+/** The built-in format of a letter type for a company (its letterhead key). */
+export const defaultTemplateFor = (type, letterhead) => COMPANY_TEMPLATES[letterhead]?.[type] || DEFAULT_TEMPLATES[type];
 
 export const DEFAULT_TEMPLATES = {
   pip: PIP_TEMPLATE,
+  pip_review: PIP_REVIEW_TEMPLATE,
+  warning_first: FIRST_WARNING_TEMPLATE,
+  warning_final: FINAL_WARNING_TEMPLATE,
   attendance_warning: ATTENDANCE_TEMPLATE,
 };
+
+/**
+ * A PIP format saved before 14 Dec 2026 still carries the employee
+ * acknowledgement and the manager's review record, which now go elsewhere.
+ */
+export const pipFormatHasOldParts = (html) => /EMPLOYEE\s+ACKNOWLEDGEMENT|REVIEW\s+RECORD/i.test(String(html || ''));
 
 /** Email subject: "<letter subject> – <company>". */
 export const letterSubject = (type, companyName) =>

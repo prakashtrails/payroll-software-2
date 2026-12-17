@@ -7,7 +7,10 @@ import { AI_MODEL, FALLBACK_BETA, aiErrorResponse, corsHeaders, json, openAiCont
 //
 // POST { kind: "resume", text }        -> { resume: { name, email, phone, current_title, job_titles[],
 //                                           total_experience_years|null, education_level|null, degrees[],
-//                                           skills[], locations[], summary } }
+//                                           skills[], locations[], summary,
+//                                           personal: { first/middle/last_name, father_name, date_of_birth,
+//                                                       gender, address, city, state, pincode, languages,
+//                                                       current_company, education[] } } }
 // POST { kind: "job", text, title? }   -> { job: { role_title, must_have[], nice_to_have[],
 //                                           min_experience|null, max_experience|null, education, locations[] } }
 //
@@ -27,10 +30,49 @@ const EDUCATION = ["10th", "12th", "Diploma / ITI", "Graduate", "Post Graduate",
 const str = (description: string) => ({ type: "string", description });
 const list = (description: string) => ({ type: "array", items: { type: "string" }, description });
 
+// The candidate's essentials for HR's Add Candidate form (16 Dec 2026,
+// src/lib/ats/candidateDetails.js detailsFromAi): name parts, father's name,
+// date of birth, address and every education row. '' where not written.
+const PERSONAL_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["first_name", "middle_name", "last_name", "father_name", "date_of_birth", "gender", "address", "city", "state", "pincode", "languages", "current_company", "education"],
+  properties: {
+    first_name: str("Given name, '' if not on the resume"),
+    middle_name: str("Middle name(s), '' if none"),
+    last_name: str("Surname / family name, '' if not written"),
+    father_name: str("Father's name as written (from 'Father's Name', 'S/O', 'D/O'), without Mr/Shri; '' if not on the resume"),
+    date_of_birth: str("Date of birth as YYYY-MM-DD (Indian resumes write the day first), '' if not on the resume"),
+    gender: { type: "string", enum: ["Male", "Female", "Other", ""], description: "Only if the resume states it" },
+    address: str("Residential address as one line, '' if none"),
+    city: str("City of that address"),
+    state: str("Indian state of that address"),
+    pincode: str("6-digit PIN code of that address"),
+    languages: str("Languages known, comma separated"),
+    current_company: str("Current employer, '' if not working or not stated"),
+    education: {
+      type: "array",
+      description: "Every education row, highest first: degree/class, college or school, board or university, passing year, marks",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["qualification", "institute", "board", "year", "score"],
+        properties: {
+          qualification: str("e.g. 'B.Com', 'MBA', '12th', '10th', 'ITI Electrician'"),
+          institute: str("College / school / institute name"),
+          board: str("Board or university, e.g. 'RBSE', 'CBSE', 'University of Rajasthan'"),
+          year: str("Passing year YYYY, '' if not written"),
+          score: str("Marks as written, e.g. '72%' or '7.8 CGPA'"),
+        },
+      },
+    },
+  },
+};
+
 const RESUME_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["name", "email", "phone", "current_title", "job_titles", "total_experience_years", "education_level", "degrees", "skills", "locations", "summary"],
+  required: ["name", "email", "phone", "current_title", "job_titles", "total_experience_years", "education_level", "degrees", "skills", "locations", "summary", "personal"],
   properties: {
     name: str("Candidate's full name, '' if not on the resume"),
     email: str("Email address, '' if none"),
@@ -43,6 +85,7 @@ const RESUME_SCHEMA = {
     skills: list("Skills, tools and software the resume shows the person using; short names like 'Tally Prime', 'GST returns', 'Customer handling'"),
     locations: list("Cities the person lives or works in"),
     summary: str("Two sentences on who this candidate is, for a recruiter"),
+    personal: PERSONAL_SCHEMA,
   },
 };
 
@@ -72,6 +115,22 @@ Rules:
 const MAX_LIST = 40;
 const cleanList = (v: unknown, n = MAX_LIST) =>
   (Array.isArray(v) ? v : []).map((x) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, 120)).filter(Boolean).slice(0, n);
+const s = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+const cleanPersonal = (p: any) => {
+  if (!p || typeof p !== "object") return null;
+  return {
+    first_name: s(p.first_name, 60), middle_name: s(p.middle_name, 60), last_name: s(p.last_name, 60),
+    father_name: s(p.father_name, 100), date_of_birth: /^\d{4}-\d{2}-\d{2}$/.test(String(p.date_of_birth || "")) ? String(p.date_of_birth) : "",
+    gender: ["Male", "Female", "Other"].includes(p.gender) ? p.gender : "",
+    address: s(p.address, 300), city: s(p.city, 60), state: s(p.state, 60),
+    pincode: /^\d{6}$/.test(String(p.pincode || "").replace(/\s/g, "")) ? String(p.pincode).replace(/\s/g, "") : "",
+    languages: s(p.languages, 120), current_company: s(p.current_company, 120),
+    education: (Array.isArray(p.education) ? p.education : []).slice(0, 8).map((e: any) => ({
+      qualification: s(e?.qualification, 80), institute: s(e?.institute, 120), board: s(e?.board, 80),
+      year: /^(19|20)\d{2}$/.test(String(e?.year || "")) ? String(e.year) : "", score: s(e?.score, 30),
+    })).filter((e: any) => e.qualification || e.institute),
+  };
+};
 const years = (v: unknown) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 && n <= 50 ? Math.round(n * 10) / 10 : null;
@@ -137,6 +196,7 @@ serve(async (req) => {
           skills: cleanList(p.skills, 60),
           locations: cleanList(p.locations, 10),
           summary: String(p.summary || "").slice(0, 600),
+          personal: cleanPersonal(p.personal),
         },
       });
     }

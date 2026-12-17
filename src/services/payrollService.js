@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase';
 import { calcSalary, calcPfEsic, buildPfStatutoryInfo, calcOtPay, calcTds, HIGH_SALARY_THRESHOLD, fullName } from '@/lib/helpers';
-import { raniwalaSlipDetails } from '@/lib/raniwalaPayroll';
+import { raniwalaSlipDetails, parseBreakdown } from '@/lib/raniwalaPayroll';
+import { bankPayout, figuresId } from '@/lib/checkerPack';
 
 /** Fetch one payroll run (with all its payslips) for a given month/year and country group. */
 export async function fetchPayroll(tenantId, month, year, countryGroup = 'Compliance') {
@@ -190,22 +191,44 @@ export async function fetchPayrollGlEntries(payrollId) {
 }
 
 /**
- * Generic NEFT/RTGS-style bank payout rows for a processed run's payslips.
+ * Generic NEFT/RTGS-style bank payout for a processed run's payslips.
  * Column layout is a common-denominator template — adjust to your bank's
  * exact bulk-upload format before using it for a real transfer.
+ *
+ * Raniwala's payroll checker list (Dec 2026): only employees who can be paid
+ * are in the file — no account, no IFSC or nothing to pay goes to `left` with
+ * the reason — and the file's count and total come with it for the checker.
+ * The account is the one on the employee record now, else the payslip's.
  */
-export function buildBankFileRows(payslips, employeesById, narration = 'Salary Payment') {
-  return (payslips || []).map((p) => {
+export function buildBankFile(payslips, employeesById, narration = 'Salary Payment', { hdfcFirst = false } = {}) {
+  const items = (payslips || []).map((p) => {
     const emp = employeesById[p.profile_id] || {};
+    const d = parseBreakdown(p).raniwala || {};
+    const fromEmp = String(emp.bank_acc || '').trim();
     return {
-      'Employee Name':   p.emp_name,
-      'Account Number':  emp.bank_acc || '',
-      'IFSC Code':       emp.ifsc_code      || '',
-      'Bank Name':       emp.bank_name      || '',
-      'Amount':          p.net_pay,
-      'Narration':       narration,
+      id: p.profile_id,
+      code: emp.employee_id || d.empCode || '',
+      name: p.emp_name,
+      bankName: String((fromEmp ? emp.bank_name : d.bankName) || '').trim(),
+      bankAcc: fromEmp || String(d.bankAcc || '').trim(),
+      ifsc: String((fromEmp ? emp.ifsc_code : d.ifsc) || '').trim(),
+      net: Number(p.net_pay) || 0,
     };
   });
+  const out = bankPayout(items, { hdfcFirst });
+  return {
+    ...out,
+    // The same ID as the salary sheet / Checker Pack of these figures.
+    figuresId: figuresId(items),
+    rows: out.pay.map((it) => ({
+      'Employee Name':  it.name,
+      'Account Number': it.bankAcc,
+      'IFSC Code':      it.ifsc,
+      'Bank Name':      it.bankName,
+      'Amount':         it.net,
+      'Narration':      narration,
+    })),
+  };
 }
 
 /**

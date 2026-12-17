@@ -25,6 +25,7 @@ const ACTIONS = [
   { label: 'My Work', keywords: ['todo', 'assign task', 'to-do', 'tasks', 'today', 'overdue', 'review', 'calendar'], icon: 'fa-list-check', href: '/work/me', roles: ['employee', 'manager', 'admin'], featureKey: 'tasks' },
   { label: 'Tasks & Projects', keywords: ['board', 'kanban', 'project', 'task'], icon: 'fa-diagram-project', href: '/work', roles: ['employee', 'manager', 'admin'], featureKey: 'tasks' },
   { label: 'Messages', keywords: ['chat', 'channel', 'dm', 'direct message', 'slack', 'general'], icon: 'fa-comments', href: '/work/chat', roles: ['employee', 'manager', 'admin'], featureKey: 'team_chat' },
+  { label: 'KRA & KPI by employee', keywords: ['kra', 'kpi', 'key result area', 'employee kra', 'targets'], icon: 'fa-bullseye', href: '/performance?tab=kras', roles: ['admin', 'manager', 'superadmin'] },
   { label: 'My Performance (Goals, KPIs, Reviews)', keywords: ['goals', 'kra', 'kpi', 'review', 'appraisal', 'rating', 'cycle'], icon: 'fa-trophy', href: '/performance', roles: ['employee', 'manager', 'admin'] },
   { label: 'View Announcements', icon: 'fa-bullhorn', href: '/announcements', roles: ['employee', 'manager', 'admin', 'superadmin'], featureKey: 'announcements' },
   { label: 'View Company Policies', icon: 'fa-file-contract', href: '/policies', roles: ['employee', 'manager', 'admin', 'superadmin'], featureKey: 'policies' },

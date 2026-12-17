@@ -8,7 +8,7 @@ import {
   listProcesses, startProcess, updateProcess, updateTaskStatus, exitCountdown,
 } from '@/services/offboardingService';
 import { listActiveEmployees } from '@/services/employeeService';
-import { fullName, fmt, todayStr } from '@/lib/helpers';
+import { fullName, fmt, todayStr, isRaniwalaTenant } from '@/lib/helpers';
 
 const STATUS_BADGE = { 'In Progress': 'badge-info', Completed: 'badge-success', Cancelled: 'badge-danger' };
 const emptyStartForm = () => ({ profile_id: '', reason: '', applied_on: todayStr(), exit_date: '', notes: '' });
@@ -37,6 +37,10 @@ export default function OffboardingPage() {
   const [startForm, setStartForm] = useState(emptyStartForm);
 
   const [activeProcess, setActiveProcess] = useState(null);
+
+  // Raniwala works by employee code: show it next to every name here.
+  const showCode = isRaniwalaTenant(tenant);
+  const nameWithCode = (p) => (showCode && p?.employee_id ? `${fullName(p)} (${p.employee_id})` : fullName(p));
 
   const fetchData = useCallback(async () => {
     if (!tenant) return;
@@ -142,15 +146,16 @@ export default function OffboardingPage() {
           <div className="card">
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Employee</th><th>Status</th><th>Applied On</th><th>Exit Date</th><th>Tasks</th><th>Actions</th></tr></thead>
+                <thead><tr>{showCode && <th>Emp Code</th>}<th>Employee</th><th>Status</th><th>Applied On</th><th>Exit Date</th><th>Tasks</th><th>Actions</th></tr></thead>
                 <tbody>
                   {processes.length === 0 ? (
-                    <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 40 }}>No offboarding processes started yet.</td></tr>
+                    <tr><td colSpan={showCode ? 7 : 6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 40 }}>No offboarding processes started yet.</td></tr>
                   ) : processes.map((p) => {
                     const done = p.tasks?.filter((t) => t.status === 'Done').length || 0;
                     const total = p.tasks?.length || 0;
                     return (
                       <tr key={p.id}>
+                        {showCode && <td>{p.profile?.employee_id || '—'}</td>}
                         <td>{fullName(p.profile)}</td>
                         <td><StatusCell process={p} /></td>
                         <td>{fmt.date(p.applied_on)}</td>
@@ -177,7 +182,7 @@ export default function OffboardingPage() {
           <label className="form-label">Employee *</label>
           <select className="form-select" value={startForm.profile_id} onChange={(e) => setStartForm({ ...startForm, profile_id: e.target.value })}>
             <option value="">Select employee</option>
-            {employees.map((e) => <option key={e.id} value={e.id}>{fullName(e)}</option>)}
+            {employees.map((e) => <option key={e.id} value={e.id}>{nameWithCode(e)}</option>)}
           </select>
         </div>
         <div className="form-group">
@@ -203,7 +208,7 @@ export default function OffboardingPage() {
         </div>
       </Modal>
 
-      <Modal show={!!activeProcess} onClose={() => setActiveProcess(null)} title={activeProcess ? `Offboarding — ${fullName(activeProcess.profile)}` : ''} width="560px"
+      <Modal show={!!activeProcess} onClose={() => setActiveProcess(null)} title={activeProcess ? `Offboarding — ${nameWithCode(activeProcess.profile)}` : ''} width="560px"
         footer={<button className="btn btn-outline" onClick={() => setActiveProcess(null)}>Close</button>}
       >
         {activeProcess && (

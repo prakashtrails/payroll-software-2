@@ -14,6 +14,11 @@ import nodemailer from "https://esm.sh/nodemailer@6.9.9";
 // letter in the app; then the manager alone is emailed. The cc'd address is
 // kept in hr_letters.fields.email_cc.
 //
+// 14 Dec 2026 (20261214_1): Verbal / Written Warning letters, and the PIP Review
+// Record, whose row belongs to the reporting manager (profile_id) and is
+// about the employee (fields.about_profile_id / employee_name): it is emailed
+// to the manager alone — nobody in cc.
+//
 // POST { letter_ids: uuid[], pdfs?: { [letter_id]: base64 PDF } } with the HR
 // user's JWT. The PDF is made in the browser (src/lib/letterPdf.js); a letter
 // without one is emailed without the attachment. Only HR (admin) of the
@@ -36,7 +41,15 @@ const APP_URL = (Deno.env.get("APP_URL") || "https://crewcore.in").replace(/\/$/
 const PLACEHOLDER_EMAIL = /@phone\.crewcore\.internal$/i;
 const MAX_LETTERS = 200;
 const MAX_PDF_BASE64 = 12 * 1024 * 1024; // ~9 MB of PDF
-const LETTER_SHORT: Record<string, string> = { pip: "PIP Letter", attendance_warning: "Attendance Warning Letter" };
+const LETTER_SHORT: Record<string, string> = {
+  pip: "PIP Letter",
+  pip_review: "PIP Review Record",
+  warning_first: "Verbal Warning Letter",
+  warning_final: "Written Warning Letter",
+  attendance_warning: "Attendance Warning Letter",
+};
+// Letters that go to the reporting manager about an employee (no cc).
+const TO_MANAGER = new Set(["pip_review"]);
 const validEmail = (e: string) => !!e && !PLACEHOLDER_EMAIL.test(e) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 const fullName = (p: { first_name?: string; middle_name?: string; last_name?: string } | undefined) =>
   [p?.first_name, p?.middle_name, p?.last_name].filter(Boolean).join(" ");
@@ -161,7 +174,8 @@ serve(async (req) => {
       const p = personById.get(l.profile_id);
       const email = (p?.email || "").trim();
       const name = fullName(p) || "Employee";
-      const m = p ? managerById.get(p.manager_id || p.hod_id) : undefined;
+      const toManager = TO_MANAGER.has(l.letter_type);
+      const m = p && !toManager ? managerById.get(p.manager_id || p.hod_id) : undefined;
       const mEmail = (m?.email || "").trim();
       const mName = fullName(m) || "Reporting Manager";
       const to = validEmail(email) ? email : null;
@@ -170,7 +184,7 @@ serve(async (req) => {
       const fields = { ...(l.fields || {}), email_cc: cc };
 
       if (!to && !cc) {
-        const msg = "No email address on the employee's profile";
+        const msg = toManager ? "No email address on the reporting manager's profile" : "No email address on the employee's profile";
         await db.from("hr_letters").update({ email_status: "skipped", email_error: msg, email_to: null, fields }).eq("id", l.id);
         results.push({ id: l.id, status: "skipped", email: null, error: msg });
         continue;
@@ -178,7 +192,10 @@ serve(async (req) => {
 
       const pdf = pdfFor(body?.pdfs, l.id);
       const kind = LETTER_SHORT[l.letter_type] || "Letter";
-      const intro = to
+      const about = String(l.fields?.employee_name || "your team member");
+      const intro = toManager
+        ? `Dear ${name}, HR has sent you the PIP review record for ${about}, as their reporting manager${pdf ? " (also attached as a PDF)" : ""}. Please record your review remarks and return it to HR. You can also open it in the CrewCore app under My Letters.`
+        : to
         ? `Dear ${name}, please find your letter from HR below${pdf ? " (also attached as a PDF)" : ""}. You can also read and acknowledge it in the CrewCore app under My Letters.${cc ? ` A copy goes to your reporting manager, ${mName}.` : ""}`
         : `Dear ${mName}, HR has issued ${name} the ${kind} below. As their reporting manager you get a copy${pdf ? " (attached as a PDF)" : ""}. ${name} has no email address on their profile and gets the letter in the CrewCore app.`;
 
@@ -187,10 +204,10 @@ serve(async (req) => {
           from,
           to: to || cc!,
           ...(to && cc ? { cc } : {}),
-          subject: to ? l.subject : `${l.subject} – ${name}`,
+          subject: to || toManager ? l.subject : `${l.subject} – ${name}`,
           text: `${intro}\n\n${toText(l.body_html)}`,
           html: emailHtml(l.body_html, l.letterhead, intro),
-          ...(pdf ? { attachments: [{ filename: `${fileSafe(`${kind} - ${name}`)}.pdf`, content: pdf, encoding: "base64", contentType: "application/pdf" }] } : {}),
+          ...(pdf ? { attachments: [{ filename: `${fileSafe(`${kind} - ${toManager ? about : name}`)}.pdf`, content: pdf, encoding: "base64", contentType: "application/pdf" }] } : {}),
         });
         if (to) {
           await db.from("hr_letters").update({

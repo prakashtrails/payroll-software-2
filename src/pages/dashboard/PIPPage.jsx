@@ -8,6 +8,9 @@ import {
   addPipGoal, listPipCheckins, addPipCheckin,
 } from '@/services/pipService';
 import { listColleagues } from '@/services/employeeService';
+import { listPipLetters } from '@/services/hrLetterService';
+import { LetterDownloadButtons } from '@/components/hrLetters/LetterDownload';
+import { LETTER_TYPES, letterIcon } from '@/lib/hrLetters';
 import { fullName } from '@/lib/helpers';
 
 const EMPTY_FORM = { profile_id: '', manager_id: '', reason: '', start_date: '', end_date: '' };
@@ -49,6 +52,7 @@ export function PIPContent() {
 
   const [detailPip, setDetailPip] = useState(null);
   const [checkins, setCheckins] = useState([]);
+  const [pipLetters, setPipLetters] = useState([]); // the PIP letter and review records of the open PIP
   const [goalForm, setGoalForm] = useState({ title: '', description: '', target_date: '' });
   const [checkinNote, setCheckinNote] = useState('');
   const [outcomeForm, setOutcomeForm] = useState({ outcome: 'Passed', outcome_notes: '' });
@@ -108,8 +112,10 @@ export function PIPContent() {
     setGoalForm({ title: '', description: '', target_date: '' });
     setCheckinNote('');
     setOutcomeForm({ outcome: 'Passed', outcome_notes: '' });
-    const { data } = await listPipCheckins(pip.id);
+    setPipLetters([]);
+    const [{ data }, letters] = await Promise.all([listPipCheckins(pip.id), listPipLetters(pip.id)]);
     setCheckins(data || []);
+    setPipLetters(letters.data || []);
   };
 
   const refreshDetail = async () => {
@@ -238,6 +244,26 @@ export function PIPContent() {
           <>
             <p style={{ fontSize: 14 }}>{detailPip.reason}</p>
             <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>{detailPip.start_date} → {detailPip.end_date}</div>
+
+            {pipLetters.length > 0 && (
+              <>
+                <h4>Letters</h4>
+                {pipLetters.map((l) => {
+                  const meta = LETTER_TYPES[l.letter_type];
+                  const label = `${meta?.short || 'Letter'}${l.fields?.review_stage ? ` – ${l.fields.review_stage}` : ''}`;
+                  return (
+                    <div key={l.id} className="card" style={{ padding: 10, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <i className={`fas ${letterIcon(l.letter_type)}`} style={{ color: 'var(--primary)' }} />
+                      <div style={{ flex: 1, minWidth: 160 }}>
+                        <strong>{label}</strong>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Issued {new Date(l.issued_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</div>
+                      </div>
+                      <LetterDownloadButtons html={l.body_html} letterhead={l.letterhead} fileName={`${label} - ${fullName(detailPip.employee)}`} />
+                    </div>
+                  );
+                })}
+              </>
+            )}
 
             <h4>Goals</h4>
             {(detailPip.pip_goals || []).map((g) => (

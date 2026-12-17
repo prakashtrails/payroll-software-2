@@ -4,9 +4,10 @@ import Header from '@/components/Header';
 import Modal from '@/components/Modal';
 import { showToast } from '@/components/Toast';
 import LetterSheet, { printLetter } from '@/components/hrLetters/LetterSheet';
+import { LetterDownloadButtons } from '@/components/hrLetters/LetterDownload';
 import { useAuth } from '@/context/AuthContext';
 import { listMyLetters, markLetter } from '@/services/hrLetterService';
-import { LETTER_TYPES } from '@/lib/hrLetters';
+import { LETTER_TYPES, letterIcon } from '@/lib/hrLetters';
 
 const fmtDay = (ts) => new Date(ts).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 
@@ -73,9 +74,9 @@ export default function MyLettersPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {letters.map((l) => (
               <div key={l.id} className="card" style={{ padding: 16, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 12 }} onClick={() => openLetter(l)}>
-                <i className={`fas ${l.letter_type === 'pip' ? 'fa-chart-line' : 'fa-user-clock'}`} style={{ fontSize: 20, color: 'var(--primary)' }} />
+                <i className={`fas ${letterIcon(l.letter_type)}`} style={{ fontSize: 20, color: 'var(--primary)' }} />
                 <div style={{ flex: 1 }}>
-                  <strong>{LETTER_TYPES[l.letter_type]?.label || l.subject}</strong>
+                  <strong>{LETTER_TYPES[l.letter_type]?.toManager ? l.subject : LETTER_TYPES[l.letter_type]?.label || l.subject}</strong>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Issued {fmtDay(l.issued_at)}</div>
                 </div>
                 {l.acknowledged_at
@@ -89,8 +90,9 @@ export default function MyLettersPage() {
 
       <Modal show={!!open} onClose={() => setOpen(null)} title={open ? LETTER_TYPES[open.letter_type]?.label || open.subject : ''} width="900px"
         footer={open && <>
-          <button className="btn btn-outline" onClick={() => printLetter({ html: open.body_html, letterhead: open.letterhead, title: open.subject }) || showToast('Allow pop-ups to download', 'error')}>
-            <i className="fas fa-download" /> Download / Print
+          <LetterDownloadButtons html={open.body_html} letterhead={open.letterhead} fileName={open.subject || LETTER_TYPES[open.letter_type]?.short || 'Letter'} />
+          <button className="btn btn-outline btn-sm" title="Print" onClick={() => printLetter({ html: open.body_html, letterhead: open.letterhead, title: open.subject }) || showToast('Allow pop-ups to print', 'error')}>
+            <i className="fas fa-print" /> Print
           </button>
           {open.acknowledged_at ? (
             <span className="badge badge-success" style={{ padding: '8px 12px' }}>Acknowledged on {fmtDay(open.acknowledged_at)}</span>

@@ -25,6 +25,7 @@ export default function JoiningFormPage() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
+  const [fromResume, setFromResume] = useState(false);
   const saveTimer = useRef(null);
 
   useEffect(() => {
@@ -33,7 +34,13 @@ export default function JoiningFormPage() {
       setPage(data);
       if (data.company) document.title = `${data.kind === 'documents' ? 'Documents' : 'Joining form'} · ${data.company}`;
       const d = data.details || {};
-      if (!Object.keys(d).length && data.full_name) {
+      if (!Object.keys(d).length && data.prefill && Object.keys(data.prefill).length) {
+        // A candidate HR approved from recruitment (20261216_1): what their resume gave, for them to check.
+        Object.assign(d, data.prefill);
+        setFromResume(true);
+        if (!d.phone && data.phone) d.phone = data.phone;
+        if (!d.personal_email && data.email) d.personal_email = data.email;
+      } else if (!Object.keys(d).length && data.full_name) {
         const [first, ...rest] = data.full_name.split(/\s+/);
         Object.assign(d, { first_name: first, last_name: rest.join(' '), phone: data.phone || '', personal_email: data.email || '' });
       }
@@ -174,6 +181,7 @@ HR needs these for your salary. Press Cancel to fill them now, or OK to submit w
               ? `${page.company} needs a copy of your documents for your employee record. Please upload them below and press Submit. Each file is saved as soon as it uploads, so you can come back later using the same link`
               : 'Please fill your details and upload the documents below. Fields marked * are required. Your answers save on their own as you type, so you can come back later using the same link'}
             {page.expires_at ? ` (open till ${fmt.date(page.expires_at)})` : ''}.
+            {fromResume && editable && ' Some answers are already filled from the resume you gave us — please check each one and correct anything that is wrong.'}
           </p>
         </div>
 

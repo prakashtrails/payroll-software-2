@@ -10,7 +10,7 @@ const record = (over = {}) => ({
   'PF EMPLOYEE': 0, 'ESIC EMPLOYEE': 0, 'NET PAY': 18000, ...over,
 });
 const line = (id, over = {}, extra = {}) => ({
-  id, name: id, leaver: false, record: record({ 'BANK ACCOUNT NO': `ACC-${id}`, ...over }), emp: { ifsc_code: 'HDFC0001', pf_number: 'UAN1', esic_number: 'E1' }, pay: null, ...extra,
+  id, name: id, leaver: false, record: record({ 'EMP CODE': `R-${id}`, 'EMPLOYEE NAME': `Name ${id}`, 'BANK ACCOUNT NO': `ACC-${id}`, ...over }), emp: { ifsc_code: 'HDFC0001', pf_number: 'UAN1', esic_number: 'E1' }, pay: null, ...extra,
 });
 const codes = (out, id) => (out[id] || []).map((f) => f.code).sort();
 
@@ -55,11 +55,59 @@ test('statutory: PF without UAN, ESIC without number', () => {
   assert.deepEqual(codes(out, 'a'), ['no-esic-no', 'no-uan']);
 });
 
-test('net pay far from last month is a warning; within 25% is not', () => {
-  const out = reviewAnomalies([line('a', { 'NET PAY': 12000 }), line('b', { 'NET PAY': 17000, 'BANK ACCOUNT NO': '999' })], { prevNet: { a: 18000, b: 18000 } });
+test('net pay more than 10% from last month is a warning; within 10% is not', () => {
+  const out = reviewAnomalies([line('a', { 'NET PAY': 12000 }), line('b', { 'NET PAY': 17000, 'BANK ACCOUNT NO': '999' }), line('c', { 'NET PAY': 16000, 'BANK ACCOUNT NO': '998' })],
+    { prevNet: { a: 18000, b: 18000, c: 18000 } });
   assert.deepEqual(codes(out, 'a'), ['net-jump']);
   assert.match(out.a[0].text, /-33%/);
   assert.equal(out.b, undefined);
+  assert.deepEqual(codes(out, 'c'), ['net-jump']);
+});
+
+test('net pay change leaves OT and arrears out of both months, and leavers out', () => {
+  const prev = { a: { net: 20000, base: 18000 }, b: { net: 18000, base: 18000 } };
+  const out = reviewAnomalies([
+    // 18,000 + 3,000 OT this month: without OT the same as last month's 18,000.
+    line('a', { 'NET PAY': 21000, OVERTIME: 3000 }),
+    line('b', { 'NET PAY': 9000, 'BANK ACCOUNT NO': '999' }, { leaver: true }),
+  ], { prev });
+  assert.equal(out.a, undefined);
+  assert.equal(out.b, undefined);
+});
+
+test('duplicates: the same employee code or the same name on two lines', () => {
+  const out = reviewAnomalies([
+    line('a', { 'EMP CODE': 'R9', 'EMPLOYEE NAME': 'Ravi Kumar' }),
+    line('b', { 'EMP CODE': 'R9', 'EMPLOYEE NAME': 'Sita', 'BANK ACCOUNT NO': '999' }),
+    line('c', { 'EMP CODE': 'R10', 'EMPLOYEE NAME': ' ravi  KUMAR', 'BANK ACCOUNT NO': '998' }),
+  ]);
+  assert.deepEqual(codes(out, 'a'), ['dup-code', 'dup-name']);
+  assert.deepEqual(codes(out, 'b'), ['dup-code']);
+  assert.deepEqual(codes(out, 'c'), ['dup-name']);
+});
+
+test('bank changed since last month: account or IFSC different from last month\'s payslip', () => {
+  const prev = {
+    a: { net: 18000, base: 18000, bankAcc: 'OLD-1', ifsc: 'HDFC0001' },
+    b: { net: 18000, base: 18000, bankAcc: '999', ifsc: 'SBIN0001' },
+    c: { net: 18000, base: 18000, bankAcc: '9 98', ifsc: 'hdfc0001' },
+  };
+  const out = reviewAnomalies([
+    line('a'),
+    line('b', { 'BANK ACCOUNT NO': '999', IFSC: 'HDFC0001' }),
+    line('c', { 'BANK ACCOUNT NO': '998', IFSC: 'HDFC0001' }),
+  ], { prev });
+  assert.deepEqual(codes(out, 'a'), ['bank-changed']);
+  assert.match(out.a[0].text, /OLD-1/);
+  assert.deepEqual(codes(out, 'b'), ['bank-changed']);
+  assert.equal(out.b[0].key, 'IFSC');
+  assert.equal(out.c, undefined);
+});
+
+test('bank changed: a placeholder account last month ("0", "NA") is not a change', () => {
+  const prev = { a: { net: 18000, base: 18000, bankAcc: '0', ifsc: '' }, b: { net: 18000, base: 18000, bankAcc: 'NA', ifsc: '' } };
+  const out = reviewAnomalies([line('a'), line('b')], { prev });
+  assert.deepEqual(out, {});
 });
 
 test('draft only: shortfall, retention without date; notes for HR days and late days', () => {
@@ -84,7 +132,7 @@ test('a line that does not add up is an error; a real sheet line adds up', async
   const pay = calcRaniwalaPay({ gross: 20000, paidDays: 30, monthDays: 30, year: 2026, month: 10 });
   const d = raniwalaSlipDetails(pay, { emp: {}, settings: null });
   const rec = salarySheetRecord({ name: 'A', d, totalEarnings: pay.totalEarnings, totalDeductions: pay.totalDeductions, net: pay.netPay },
-    { bank: { bankAcc: '1' } });
+    { bank: { bankName: 'HDFC Bank', bankAcc: '1' } });
   const opts = { ties: SHEET_TIES, formulas: SHEET_FORMULAS };
   const mk = (record) => ({ id: 'a', name: 'A', leaver: false, record, emp: { ifsc_code: 'X', pf_number: 'U', esic_number: 'E' } });
   assert.equal(reviewAnomalies([mk(rec)], opts).a, undefined);
@@ -102,4 +150,34 @@ test('PF off though compulsory, ESIC off though covered: warnings with the reaso
   assert.deepEqual(codes(out, 'a'), ['esic-off-covered', 'pf-off-compulsory']);
   assert.match(out.a.find((f) => f.code === 'pf-off-compulsory').text, /Master Report/);
   assert.deepEqual(codes(out, 'b'), ['esic-forced']);
+});
+
+test('bank: a placeholder account ("0") is no account, and is not "shared" between employees', () => {
+  const out = reviewAnomalies([line('a', { 'BANK ACCOUNT NO': '0' }), line('b', { 'BANK ACCOUNT NO': '0' })]);
+  assert.deepEqual(codes(out, 'a'), ['no-bank']);
+  assert.deepEqual(codes(out, 'b'), ['no-bank']);
+  assert.match(out.a[0].text, /not an account number/);
+});
+
+test('bank name: blank, an IFSC code typed in, or a number is flagged', () => {
+  const out = reviewAnomalies([
+    line('a', { 'BANK NAME': '' }),
+    line('b', { 'BANK NAME': 'UTIB0000320' }),
+    line('c', { 'BANK NAME': '0' }),
+    line('d', { 'BANK NAME': 'Axis Bank' }),
+  ]);
+  assert.deepEqual(codes(out, 'a'), ['bad-bank-name']);
+  assert.match(out.b[0].text, /IFSC code/);
+  assert.deepEqual(codes(out, 'c'), ['bad-bank-name']);
+  assert.equal(out.d, undefined);
+});
+
+test('no IFSC: an HDFC account is paid on the account number, another bank is left out', () => {
+  const noIfsc = { ifsc_code: '', pf_number: 'U', esic_number: 'E' };
+  const out = reviewAnomalies([
+    line('a', { 'BANK NAME': 'HDFC', IFSC: '' }, { emp: noIfsc }),
+    line('b', { 'BANK NAME': 'SBI', IFSC: '' }, { emp: noIfsc }),
+  ]);
+  assert.match(out.a[0].text, /HDFC account, paid on the account number/);
+  assert.match(out.b[0].text, /left out of the bank file/);
 });

@@ -14,14 +14,18 @@ import { savePayrollSettings } from '@/services/payrollSettingsService';
 import { fetchReleasedOt, releaseOt, holdOt } from '@/services/payrollService';
 import { createSalaryAddition, deleteSalaryAddition } from '@/services/salaryAdditionsService';
 import { createAdvance, updateAdvance, setAdvanceSkipMonths } from '@/services/advanceService';
+import { updateEmployee } from '@/services/employeeService';
+import RaniwalaSalaryChangeModal from './RaniwalaSalaryChangeModal';
 import RaniwalaStructureGuide from './RaniwalaStructureGuide';
 import RaniwalaPartRun from './RaniwalaPartRun';
 import RaniwalaRetentionPanel, { RetentionPicker } from './RaniwalaRetentionPanel';
 import RaniwalaSalaryReview from './RaniwalaSalaryReview';
 import { buildSalaryWorkbook, downloadWorkbook } from '@/lib/salarySheetExport';
+import { checkerPackData, buildCheckerWorkbook, figuresIdOfLines, SAMPLE_RATE, SAMPLE_MIN_PER_OUTLET } from '@/lib/checkerPack';
+import { ANOMALY_TYPES } from '@/lib/salarySheetReview';
 import {
   TOTAL_EARNINGS_COL, ADJUSTMENT_COL, CTC_COL, EARNED_CTC_COL, EARNED_GROSS_COL, ARREAR_PLUS_COL, ARREAR_MINUS_COL,
-  PF_COLS, ESIC_COLS, SHEET_FORMULAS, SHEET_TIES, OT_SHEET_FORMULAS, salarySheetRecord, earnedCtcOf,
+  PF_COLS, ESIC_COLS, SHEET_FORMULAS, SHEET_TIES, OT_SHEET_FORMULAS, salarySheetRecord, earnedCtcOf, REMARK_COL,
 } from '@/lib/raniwalaSheetFormulas';
 
 const muted = { color: 'var(--text-muted)' };
@@ -132,6 +136,8 @@ const SHEET_SECTIONS = [
   { title: 'NET PAY', color: 'FF203864', tint: 'FFFFF2CC', keys: ['NET PAY'] },
   { title: 'COMPANY CONTRIBUTION', color: 'FF7030A0', tint: 'FFEADCF4', keys: ['PF EMPLOYER', 'ESIC EMPLOYER'] },
   { title: 'ADVANCE (LOAN)', color: 'FFBF8F00', tint: 'FFFFF2CC', keys: ['ADVANCE OPENING', 'ADVANCE BALANCE'] },
+  // Raniwala's payroll checker list (Dec 2026): UAN / ESIC no. still to come.
+  { title: 'REMARK', color: 'FF595959', tint: 'FFEDEDED', keys: [REMARK_COL] },
 ];
 
 const R = RANIWALA_RULES;
@@ -183,6 +189,7 @@ const SHEET_NOTES = [
   ['ESIC EMPLOYER', `Company's ESIC, ${R.esicEmployerRate}% of the ESIC wage. Not deducted from the employee.`],
   ['ADVANCE OPENING', 'Advance (loan) balance before this month\'s deduction.'],
   ['ADVANCE BALANCE', 'Advance (loan) balance still to recover after this month.'],
+  [REMARK_COL, 'Set by the payroll: "UAN yet to be generated" / "ESIC no. yet to be generated" when PF / ESIC is deducted but the number is not on the employee record yet.'],
 ];
 
 const SHEET_NOTE_BY_KEY = Object.fromEntries(SHEET_NOTES);
@@ -205,7 +212,88 @@ function Section({ title, hint, children }) {
   );
 }
 
-export function EmployeePayrollModal({ row, tenant, profile, month, year, additions, advances, onClose, onSettingsSaved, onAdditionsChanged, onAdvancesChanged }) {
+// The employee record fields the salary sheet shows, editable from the sheet
+// (same checks as the Employees page). Saved to profiles; the sheet, the
+// checker and the Figures ID pick the change up at once.
+const RECORD_FIELDS = [
+  { key: 'bank_name', label: 'Bank name', placeholder: 'e.g. HDFC Bank' },
+  { key: 'bank_acc', label: 'Bank account no.', placeholder: '9–18 digits' },
+  { key: 'ifsc_code', label: 'IFSC', placeholder: 'e.g. HDFC0001234' },
+  { key: 'pf_number', label: 'UAN (PF no.)', placeholder: '12 digits' },
+  { key: 'esic_number', label: 'ESIC no.', placeholder: '10 or 17 digits' },
+];
+const recordOf = (emp) => Object.fromEntries(RECORD_FIELDS.map((f) => [f.key, String(emp?.[f.key] ?? '')]));
+
+function EmployeeRecordSection({ emp, onEmployeePatched, onChangeSalary }) {
+  const [form, setForm] = useState(() => recordOf(emp));
+  const [saving, setSaving] = useState(false);
+  const saved = recordOf(emp);
+  // The record changed elsewhere (another screen, a reload): show it, unless HR is typing here.
+  const dirty = RECORD_FIELDS.some((f) => form[f.key].trim() !== saved[f.key].trim());
+  useEffect(() => { if (!dirty) setForm(recordOf(emp)); }, [emp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async () => {
+    const acc = form.bank_acc.trim();
+    const ifsc = form.ifsc_code.trim().toUpperCase();
+    if (acc && acc !== saved.bank_acc.trim() && !/^\d{9,18}$/.test(acc)) return showToast('Bank account number must be 9-18 digits', 'error');
+    if (ifsc && ifsc !== saved.ifsc_code.trim().toUpperCase() && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) return showToast('Enter a valid IFSC code (e.g. HDFC0001234)', 'error');
+    const patch = {
+      bank_name: form.bank_name.trim().replace(/\s+/g, ' '),
+      bank_acc: acc,
+      ifsc_code: ifsc,
+      pf_number: form.pf_number.trim(),
+      esic_number: form.esic_number.trim(),
+    };
+    // Raniwala: a UAN means PF is on (as the Employees page saves it; the DB keeps it so, 20261123_1).
+    patch.pf_enabled = !!patch.pf_number;
+    setSaving(true);
+    const { error } = await updateEmployee(emp.id, patch);
+    setSaving(false);
+    if (error) return showToast('Could not save the employee record: ' + error.message, 'error');
+    onEmployeePatched?.(emp.id, patch);
+    setForm(recordOf({ ...emp, ...patch }));
+    showToast('Employee record saved — the salary sheet is updated', 'success');
+  };
+
+  return (
+    <Section title="Employee record" hint="Bank account, IFSC, UAN and ESIC no. as on the salary sheet and the bank file. Saved to the employee record.">
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+        {RECORD_FIELDS.map((f) => (
+          <div key={f.key} className="form-group" style={{ marginBottom: 0 }}>
+            <label className="form-label">{f.label}</label>
+            <input className="form-input" value={form[f.key]} placeholder={f.placeholder} disabled={saving}
+              onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}
+              style={form[f.key].trim() !== saved[f.key].trim() ? { borderColor: 'var(--primary)' } : undefined} />
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={save} disabled={!dirty || saving}>
+          {saving ? <><i className="fas fa-spinner fa-spin" /> Saving…</> : <><i className="fas fa-save" /> Save employee record</>}
+        </button>
+        {dirty && !saving && (
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setForm(recordOf(emp))}>Undo changes</button>
+        )}
+        {onChangeSalary && (
+          <button type="button" className="btn btn-outline btn-sm" style={{ marginLeft: 'auto' }} onClick={onChangeSalary}
+            title="Gross, CTC, actual gross and PF / ESIC from a month on — kept in the salary history (Increment List)">
+            <i className="fas fa-rupee-sign" /> Change salary…
+          </button>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/**
+ * Payroll details of one employee for a month that is not processed yet.
+ * `inline`: drawn right in the Salary Sheet review under the employee's row
+ * (with the employee record and Change salary), not as a side panel.
+ */
+export function EmployeePayrollModal({
+  row, tenant, profile, month, year, additions, advances, onClose, onSettingsSaved, onAdditionsChanged, onAdvancesChanged,
+  inline = false, onEmployeePatched, onSalaryChanged,
+}) {
   const { emp, settings, inputs } = row;
   const [form, setForm] = useState(() => ({
     father_name: settings?.father_name || '',
@@ -224,6 +312,7 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
   const [newAdvance, setNewAdvance] = useState({ amount: '', emi: '', remarks: '' });
   const [emiEdits, setEmiEdits] = useState({});
   const [skipSaving, setSkipSaving] = useState(null);
+  const [salaryOpen, setSalaryOpen] = useState(false);
 
   const probationEnd = probationEndDate(emp, form);
   // HR's Yes / No from a month on: employee Change Salary or a Master Report import (set there, not here).
@@ -275,6 +364,15 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
     onSettingsSaved(data);
     return true;
   };
+
+  // Leaving with a change still waiting to save (another row opened, the
+  // sheet closed): saved on the way out, unless the retention blocks it.
+  const latest = useRef({ form, blocked });
+  latest.current = { form, blocked };
+  useEffect(() => () => {
+    const { form: f, blocked: b } = latest.current;
+    if (!b && JSON.stringify(f) !== savedForm.current) persist(f);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (JSON.stringify(form) === savedForm.current) return undefined;
@@ -372,22 +470,18 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
     if (ok) onClose();
   };
 
-  return (
-    <Modal
-      show onClose={close} width="760px"
-      title={`Payroll details — ${fullName(emp)}${emp.employee_id ? ` (${emp.employee_id})` : ''}`}
-      footer={<>
-        <span style={{ marginRight: 'auto', fontSize: 12, color: status === 'error' || status === 'blocked' ? 'var(--danger)' : 'var(--text-muted)' }}>
-          {status === 'saving' && <><i className="fas fa-spinner fa-spin" /> Saving…</>}
-          {status === 'saved' && <><i className="fas fa-check" /> Saved automatically</>}
-          {status === 'blocked' && 'Set the probation completion date to save the retention'}
-          {status === 'error' && 'Not saved — check the details'}
-        </span>
-        <button className="btn btn-primary" onClick={close} disabled={closing}>
-          <i className="fas fa-save" /> {closing ? 'Saving…' : 'Save'}
-        </button>
-      </>}
-    >
+  const statusText = (
+    <span style={{ marginRight: 'auto', fontSize: 12, color: status === 'error' || status === 'blocked' ? 'var(--danger)' : 'var(--text-muted)' }}>
+      {status === 'saving' && <><i className="fas fa-spinner fa-spin" /> Saving…</>}
+      {status === 'saved' && <><i className="fas fa-check" /> Saved automatically</>}
+      {status === 'blocked' && 'Set the probation completion date to save the retention'}
+      {status === 'error' && 'Not saved — check the details'}
+    </span>
+  );
+  const title = `Payroll details — ${fullName(emp)}${emp.employee_id ? ` (${emp.employee_id})` : ''}`;
+
+  const body = (
+    <>
       <div className="form-row">
         <div className="form-group">
           <label className="form-label">Date of joining</label>
@@ -647,6 +741,53 @@ export function EmployeePayrollModal({ row, tenant, profile, month, year, additi
           </div>
         )}
       </Section>
+    </>
+  );
+
+  const salaryModal = salaryOpen && (
+    <RaniwalaSalaryChangeModal
+      show onClose={() => setSalaryOpen(false)} employee={emp} tenantId={tenant?.id}
+      onSaved={() => { setSalaryOpen(false); onSalaryChanged?.(); }}
+    />
+  );
+
+  if (inline) {
+    return (
+      <div className="srv-editor" role="region" aria-label={title}>
+        <div className="srv-editor-head">
+          <div style={{ minWidth: 0 }}>
+            <div className="srv-editor-title"><i className="fas fa-user-edit" /> {fullName(emp)}{emp.employee_id ? ` (${emp.employee_id})` : ''}</div>
+            <div className="srv-editor-sub">Edit everything for {monthText} right here — payslip not generated yet. Each change is worked out again on the sheet.</div>
+          </div>
+          <span className="srv-editor-net">Net pay <strong style={{ color: pay.netPay < 0 ? 'var(--danger)' : undefined }}>{fmt(pay.netPay)}</strong></span>
+          {statusText}
+          <button className="btn btn-primary btn-sm" onClick={close} disabled={closing}>
+            <i className="fas fa-check" /> {closing ? 'Saving…' : 'Done'}
+          </button>
+        </div>
+        <div className="srv-editor-body">
+          <EmployeeRecordSection emp={emp} onEmployeePatched={onEmployeePatched} onChangeSalary={() => setSalaryOpen(true)} />
+          {body}
+        </div>
+        {salaryModal}
+      </div>
+    );
+  }
+
+  return (
+    <Modal
+      show onClose={close} width="760px"
+      title={title}
+      footer={<>
+        {statusText}
+        <button className="btn btn-primary" onClick={close} disabled={closing}>
+          <i className="fas fa-save" /> {closing ? 'Saving…' : 'Save'}
+        </button>
+      </>}
+    >
+      <EmployeeRecordSection emp={emp} onEmployeePatched={onEmployeePatched} onChangeSalary={() => setSalaryOpen(true)} />
+      {body}
+      {salaryModal}
     </Modal>
   );
 }
@@ -663,15 +804,25 @@ export default function RaniwalaPayrollSection({
   autoPaidDays = {}, hrPaidDays = {}, onResetPaidDays, inputsStatus = 'idle', unsavedIds = [], onSaveInputs,
   lateDays = {}, lateCounts = {}, onLateDaysChange,
   onSettingsSaved, onAdditionsChanged, onAdvancesChanged,
-  onProcess, onRevert, onExportGL, onExportBank, onViewSlip,
+  onProcess, onRevert, onExportGL, onExportBank, onViewSlip, onDownloadSlip,
   split = null, partRuns = {}, partRows = {}, partDayOverrides = {}, setPartDayOverrides, partBusy,
   onTogglePartPf, onRunPart, onUndoPart, onSavePartPf, onDiscardPartPf, onRelease, employees = [], leavers = {},
   reviewOpen = false, onReviewOpen, onFinalize, finalizing = false,
+  loadedAt = null, refreshing = false, onRefresh, onEmployeePatched,
 }) {
   const { outletProfileIds, outlets, selectedOutletName } = useOutletView();
   const [search, setSearch] = useState('');
+  // Search of the "Inactive employees' payslips" card (its own, not the table's).
+  const [inactiveSearch, setInactiveSearch] = useState('');
   const [editId, setEditId] = useState(null);
   const [showGuide, setShowGuide] = useState(false);
+  // Inactive employees' slip being saved as a PDF (its profile id).
+  const [downloadingId, setDownloadingId] = useState(null);
+  const downloadSlip = async (v) => {
+    if (!onDownloadSlip || downloadingId) return;
+    setDownloadingId(v.profileId);
+    try { await onDownloadSlip(v.slip); } finally { setDownloadingId(null); }
+  };
   // Two-run month: which part (1, 2) or 'final' is on screen. Opens on the
   // first part not run yet, else on the final payslip.
   const [tab, setTab] = useState(null);
@@ -684,6 +835,11 @@ export default function RaniwalaPayrollSection({
   const reviewReadOnly = isManager || profile?.role === 'management';
 
   const rowById = Object.fromEntries(rows.map((r) => [r.emp.id, r]));
+  // HR correction: HR saved paid days that differ from what attendance gives
+  // (both before the late cut). A figure HR typed that matches attendance is
+  // not one: those rows show only the paid days. Also once processed.
+  const attendanceDays = (id) => autoPaidDays[id] ?? monthDays;
+  const hrCorrected = (id) => hrPaidDays[id] != null && Number(hrPaidDays[id]) !== Number(attendanceDays(id));
   const unsaved = new Set(unsavedIds);
   const saveBtn = (id, field) => (unsaved.has(`${id}:${field}`) ? (
     <button type="button" className="btn btn-primary btn-sm" style={{ marginTop: 4, padding: '2px 8px', fontSize: 11 }}
@@ -717,6 +873,20 @@ export default function RaniwalaPayrollSection({
   // month was processed: the slips still hold the old pay.
   const empByIdAll = Object.fromEntries([...employees, ...rows.map((r) => r.emp)].map((e) => [e.id, e]));
   const stale = processed && !split ? staleSalaries(views, empByIdAll) : [];
+  // Inactive today (left, or set Inactive) with a processed slip this month —
+  // any month, Sept 2026 on — so HR can hand them the payslip they can no
+  // longer get from the app. Searched by name, code or department.
+  const isInactiveNow = (id) => {
+    const e = empByIdAll[id];
+    return !!e && (!!e.inactive || (!!e.status && e.status !== 'Active'));
+  };
+  const inactiveSlipViews = processed
+    ? views.filter((v) => v.slip && isInactiveNow(v.profileId)).sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    : [];
+  const iq = inactiveSearch.trim().toLowerCase();
+  const shownInactiveSlips = iq
+    ? inactiveSlipViews.filter((v) => `${v.name} ${v.d.empCode || ''} ${v.dept}`.toLowerCase().includes(iq))
+    : inactiveSlipViews;
 
   const pickRetention = async (row, percent) => {
     if (percent > 0 && !row.pay.retention.probationEnd) {
@@ -788,7 +958,7 @@ export default function RaniwalaPayrollSection({
           : 'all outlets except Factory · HDFC Bank first, then other banks (filter the OUTLET column for one)',
         sections,
         title: `${tenant?.company_name || 'Raniwala'} — ${shown ? 'Salary Sheet (filtered)' : onlyLeft ? 'Inactive Employees Salary Sheet' : 'Salary Sheet'} — ${monthText}`,
-        subtitle: `${finalSheet ? `FINAL — released to employees ${new Date(processed.released_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : processed ? 'Processed payroll — NOT released to employees yet' : 'DRAFT — payroll not processed yet'} · ${selectedOutletName || 'All outlets'}${shown ? ` · FILTERED: ${shown.note || 'no filter'}` : ''} · generated ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`,
+        subtitle: `Figures ID ${figuresIdOfLines(reviewLines())} · ${finalSheet ? `FINAL — released to employees ${new Date(processed.released_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : processed ? 'Processed payroll — NOT released to employees yet' : 'DRAFT — payroll not processed yet'} · ${selectedOutletName || 'All outlets'}${shown ? ` · FILTERED: ${shown.note || 'no filter'}` : ''} · generated ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`,
         summaryKeys: [CTC_COL, 'GROSS SALARY', EARNED_CTC_COL, EARNED_GROSS_COL, 'BASIC', 'HRA', 'OVERTIME', ARREAR_PLUS_COL, TOTAL_EARNINGS_COL,
           'PF WAGE', 'ESIC WAGE', 'PF EMPLOYEE', 'ESIC EMPLOYEE', ARREAR_MINUS_COL, 'ADVANCE DEDUCTED', 'TDS', 'LATE DEDUCTION', ADJUSTMENT_COL, 'RETENTION', 'TOTAL DEDUCTIONS', 'NET PAY',
           'PF EMPLOYER', 'ESIC EMPLOYER', 'ADVANCE BALANCE'],
@@ -813,6 +983,71 @@ export default function RaniwalaPayrollSection({
       }
     } catch (err) {
       showToast('Could not build the salary sheet: ' + err.message, 'error');
+    }
+  };
+
+  // Who HR can assign to review a checker point: the working employees, by name.
+  const today = new Date().toISOString().slice(0, 10);
+  const reviewerOptions = employees
+    .filter((e) => !e.exit_date || e.exit_date >= today)
+    .map((e) => ({ id: e.id, label: `${fullName(e)}${e.employee_id ? ` (${e.employee_id})` : ''}` }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  // The salary sheet lines the review checks (and the Checker Pack is built from).
+  const reviewLines = () => views.map(sheetLine).sort(byOutletThenName).map(({ v, emp, record }) => ({
+    id: v.profileId, name: v.name, leaver: !!leavers[v.profileId], record, emp, slip: v.slip || null, parts: (v.d.parts || []).length,
+    pay: processed ? null : rowById[v.profileId]?.pay || null,
+    autoDays: processed ? undefined : autoPaidDays[v.profileId],
+    hrDays: processed ? undefined : hrPaidDays[v.profileId],
+    // HR's saved paid days and what attendance gives, processed month too
+    // (Checker Pack); a two-run month's days are per part, so none.
+    days: split ? null : { auto: autoPaidDays[v.profileId], hr: hrPaidDays[v.profileId] },
+  }));
+
+  // Payroll Checker Pack (Raniwala's checker list, Dec 2026): one workbook
+  // with everything the checker ticks before the bank file goes out
+  // (lib/checkerPack). `findings` / `prev` come from the review, so the pack
+  // shows exactly what the review screen shows.
+  const exportCheckerPack = async ({ findings = {}, prev = {}, corrections = [] } = {}) => {
+    try {
+      const lines = reviewLines();
+      if (!lines.length) return showToast('No employees on the salary sheet', 'warning');
+      const inScope = (id) => !outletProfileIds || outletProfileIds.has(id);
+      const prevInScope = Object.fromEntries(Object.entries(prev).filter(([id]) => inScope(id)));
+      const outletOf = (id) => outletNameById[empByIdAll[id]?.outlet_id] || '';
+      const held = employees.filter((e) => e.is_withheld && inScope(e.id)).map((e) => ({
+        id: e.id, code: e.employee_id || '', name: fullName(e), outlet: outletOf(e.id) || 'No outlet', reason: e.withheld_reason || '',
+      }));
+      const data = checkerPackData({
+        lines, findings, prev: prevInScope, held, employeesById: empByIdAll, outletOf, year, month,
+        ot: factoryOtInfo, corrections: corrections.filter((c) => inScope(c.profile_id)),
+        labels: Object.fromEntries(Object.entries(ANOMALY_TYPES).map(([k, t]) => [k, t.label])),
+      });
+      const now = new Date();
+      const state = finalSheet ? 'FINAL — released to employees' : processed ? 'PROCESSED — not released to employees yet' : 'DRAFT — payroll not processed yet';
+      const generated = now.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const by = fullName(profile) || profile?.email || '';
+      const meta = {
+        company: tenant?.company_name || 'Raniwala',
+        monthText: monthLabel(month, year),
+        stamp: `Version: ${state} · ${selectedOutletName || 'All outlets'} · generated ${generated}${by ? ` by ${by}` : ''} — check this version only`,
+        final: finalSheet, draft: !processed, generatedBy: by, sampleRate: SAMPLE_RATE, sampleMin: SAMPLE_MIN_PER_OUTLET,
+        figuresId: data.figuresId,
+      };
+      const { default: ExcelJS } = await import('exceljs');
+      const wb = buildCheckerWorkbook(ExcelJS, data, meta);
+      const p2 = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}`;
+      const outletPart = selectedOutletName ? `_${selectedOutletName.replace(/[^a-z0-9]+/gi, '_')}` : '_all_outlets';
+      await downloadWorkbook(wb, `raniwala_checker_pack_${year}-${p2(month + 1)}${outletPart}_${finalSheet ? 'final' : processed ? 'processed' : 'draft'}_${stamp}.xlsx`);
+      const problems = [
+        !data.headcount.total.balances && 'headcount does not balance',
+        !data.bank.balances && 'bank file does not match net pay',
+        data.findingCounts.errors && `${data.findingCounts.errors} employee(s) with errors`,
+      ].filter(Boolean);
+      showToast(problems.length ? `Checker Pack downloaded — ${problems.join(', ')}` : 'Checker Pack downloaded', problems.length ? 'warning' : 'success');
+    } catch (err) {
+      showToast('Could not build the Checker Pack: ' + err.message, 'error');
     }
   };
 
@@ -850,6 +1085,21 @@ export default function RaniwalaPayrollSection({
     });
     return n;
   })();
+  // The Factory OT sheet as the Payroll Checker sees it (Checker Pack and panel).
+  const factoryOtInfo = otSeparate ? {
+    releasedAt: otRelease?.releasedAt || null,
+    changedSinceRelease: otChanged,
+    lines: otLines.map((r) => {
+      const e = r.emp;
+      const bank = sheetBank({ d: {} }, e);
+      return {
+        id: e.id, code: e.employee_id || '', name: fullName(e), outlet: outletNameById[e.outlet_id] || '',
+        hours: r.ot.hours, attHours: r.ot.attHours, hrSet: !!r.ot.hrSet, base: r.ot.base, perHour: otPerHour(r.ot.base), pay: r.ot.pay,
+        released: otRelease?.byId?.[e.id]?.pay ?? null, bankName: bank.bankName, bankAcc: bank.bankAcc, ifsc: bank.ifsc,
+      };
+    }),
+  } : null;
+
   const releaseOtNow = async () => {
     if (!otReleaseLines.length) return showToast('No Factory overtime this month', 'warning');
     const total = otReleaseLines.reduce((t, l) => t + (Number(l.pay) || 0), 0);
@@ -928,8 +1178,9 @@ export default function RaniwalaPayrollSection({
     }
   };
 
-  // One table, used for the working employees and again for those who left.
-  const renderTable = (list, emptyText) => (
+  // One table, used for the working employees and again for those who left
+  // (`download`: a Download payslip button beside View, for the leavers).
+  const renderTable = (list, emptyText, { download = false } = {}) => (
     <div className="table-wrap">
       <table>
         <thead>
@@ -984,17 +1235,19 @@ export default function RaniwalaPayrollSection({
                       // what HR types is the final figure, stored before the cut.
                       value={Math.max(0, (workDayOverrides[v.profileId] ?? monthDays) - (lateDays[v.profileId] || 0))}
                       onChange={(ev) => setWorkDayOverrides((prev) => ({ ...prev, [v.profileId]: (parseFloat(ev.target.value) || 0) + (lateDays[v.profileId] || 0) }))}
-                      style={{ width: 65, padding: '5px 8px', fontSize: 12, ...(hrPaidDays[v.profileId] !== undefined ? { borderColor: 'var(--primary)' } : {}) }}
+                      style={{ width: 65, padding: '5px 8px', fontSize: 12, ...(hrCorrected(v.profileId) ? { borderColor: 'var(--primary)' } : {}) }}
                     />
                   ) : <span>{d.paidDays}</span>}
                   {row && !isManager && !split && saveBtn(v.profileId, 'paid_days')}
-                  {row && !isManager && !split && hrPaidDays[v.profileId] !== undefined && (
-                    <div style={{ ...small, color: 'var(--primary)' }} title="Set by HR — kept until you change it">
-                      HR set · attendance {autoPaidDays[v.profileId] ?? monthDays}{' '}
-                      <button type="button" className="btn btn-outline btn-sm" style={{ padding: '0 5px', fontSize: 10 }}
-                        title="Go back to the days from attendance" onClick={() => onResetPaidDays(v.profileId)}>
-                        <i className="fas fa-undo" />
-                      </button>
+                  {!isManager && !split && hrCorrected(v.profileId) && (
+                    <div style={{ ...small, color: 'var(--primary)' }} title="Paid days corrected by HR on Run Payroll — kept until you change it">
+                      HR correction · attendance {attendanceDays(v.profileId)}{' '}
+                      {row && (
+                        <button type="button" className="btn btn-outline btn-sm" style={{ padding: '0 5px', fontSize: 10 }}
+                          title="Go back to the days from attendance" onClick={() => onResetPaidDays(v.profileId)}>
+                          <i className="fas fa-undo" />
+                        </button>
+                      )}
                     </div>
                   )}
                   {running && daysSoFar[v.profileId] !== undefined
@@ -1072,7 +1325,15 @@ export default function RaniwalaPayrollSection({
                 <td>{fmt(ctcOf(v))}</td>
                 <td>
                   {v.slip ? (
-                    <button className="btn btn-outline btn-sm" title="View payslip" onClick={() => onViewSlip(v.slip)}><i className="fas fa-eye" /></button>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button className="btn btn-outline btn-sm" title="View payslip" onClick={() => onViewSlip(v.slip)}><i className="fas fa-eye" /></button>
+                      {download && onDownloadSlip && (
+                        <button className="btn btn-outline btn-sm" title={`Download payslip (PDF) · ${monthLabel(month, year)}`}
+                          disabled={!!downloadingId} onClick={() => downloadSlip(v)}>
+                          <i className={`fas ${downloadingId === v.profileId ? 'fa-spinner fa-spin' : 'fa-download'}`} />
+                        </button>
+                      )}
+                    </div>
                   ) : !isManager ? (
                     <button className="btn btn-outline btn-sm" title="Probation, retention, PF/ESIC, TDS, arrear, advance" onClick={() => setEditId(v.profileId)}>
                       <i className="fas fa-edit" /> Details
@@ -1349,7 +1610,66 @@ export default function RaniwalaPayrollSection({
             <span><strong>{fmt(sumOf(leftViews, (v) => v.totalEarnings))}</strong> <span style={muted}>earnings before deductions</span></span>
             <span><strong style={{ color: 'var(--success)' }}>{fmt(sumOf(leftViews, (v) => v.net))}</strong> <span style={muted}>net pay</span></span>
           </div>
-          {renderTable(shownLeft, 'No inactive employees match the search')}
+          {renderTable(shownLeft, 'No inactive employees match the search', { download: true })}
+        </div>
+      )}
+
+      {!activePart && inactiveSlipViews.length > 0 && (
+        <div className="card" style={{ marginTop: 24 }}>
+          <div className="card-header" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <h3 style={{ margin: 0 }}><i className="fas fa-user-slash" style={{ marginRight: 8, ...muted }} />Inactive employees' payslips · {monthLabel(month, year)}</h3>
+              <div style={{ fontSize: 12, ...muted, marginTop: 2 }}>
+                {inactiveSlipViews.length} employee(s) inactive now with a payslip this month. They cannot open the app, so download their payslip here.
+              </div>
+            </div>
+            <input className="form-input" placeholder="Search inactive employee (name, code, department)" value={inactiveSearch}
+              onChange={(e) => setInactiveSearch(e.target.value)} style={{ width: 280, padding: '6px 10px', fontSize: 12 }} />
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Employee</th>
+                  <th>Department</th>
+                  <th>Status</th>
+                  <th>Paid Days</th>
+                  <th>Net Pay</th>
+                  <th>Payslip</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shownInactiveSlips.length === 0 && (
+                  <tr><td colSpan={7} style={{ textAlign: 'center', padding: 24, ...muted }}>No inactive employee matches "{inactiveSearch.trim()}"</td></tr>
+                )}
+                {shownInactiveSlips.map((v) => {
+                  const emp = empByIdAll[v.profileId];
+                  return (
+                    <tr key={`inactive-${v.key}`}>
+                      <td>{v.d.empCode || emp?.employee_id || '—'}</td>
+                      <td><strong>{v.name}</strong>{v.designation ? <div style={small}>{v.designation}</div> : null}</td>
+                      <td>{v.dept || '—'}</td>
+                      <td style={{ fontSize: 12 }}>{emp?.exit_date ? leaverNote(emp) : 'Inactive'}</td>
+                      <td>{v.d.paidDays ?? '—'}</td>
+                      <td><strong>{fmt(v.net)}</strong></td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn btn-outline btn-sm" title="View payslip" onClick={() => onViewSlip(v.slip)}><i className="fas fa-eye" /></button>
+                          {onDownloadSlip && (
+                            <button className="btn btn-primary btn-sm" title={`Download payslip (PDF) · ${monthLabel(month, year)}`}
+                              disabled={!!downloadingId} onClick={() => downloadSlip(v)}>
+                              <i className={`fas ${downloadingId === v.profileId ? 'fa-spinner fa-spin' : 'fa-download'}`} /> Download
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1357,12 +1677,7 @@ export default function RaniwalaPayrollSection({
         <RaniwalaSalaryReview
           show onClose={() => onReviewOpen?.(false)}
           tenantId={tenant?.id} month={month} year={year}
-          lines={views.map(sheetLine).sort(byOutletThenName).map(({ v, emp, record }) => ({
-            id: v.profileId, name: v.name, leaver: !!leavers[v.profileId], record, emp, slip: v.slip || null, parts: (v.d.parts || []).length,
-            pay: processed ? null : rowById[v.profileId]?.pay || null,
-            autoDays: processed ? undefined : autoPaidDays[v.profileId],
-            hrDays: processed ? undefined : hrPaidDays[v.profileId],
-          }))}
+          lines={reviewLines()}
           sections={SHEET_SECTIONS}
           notes={SHEET_NOTE_BY_KEY}
           formulas={SHEET_FORMULAS}
@@ -1381,8 +1696,12 @@ export default function RaniwalaPayrollSection({
           tdsOf={(id) => Number(rowById[id]?.settings?.tds_monthly) || 0}
           onTds={async (id, n) => {
             const { data, error } = await savePayrollSettings(tenant.id, id, { tds_monthly: n });
-            if (error) return showToast('Could not save TDS: ' + error.message, 'error');
+            if (error) {
+              showToast('Could not save TDS: ' + error.message, 'error');
+              return false;
+            }
             onSettingsSaved(data);
+            return true;
           }}
           onDetails={setEditId}
           onViewSlip={onViewSlip}
@@ -1390,9 +1709,34 @@ export default function RaniwalaPayrollSection({
           unsavedCount={new Set(unsavedIds.map((k) => k.split(':')[0])).size}
           onSaveInputs={onSaveInputs}
           onDownload={exportRegister}
+          onCheckerPack={exportCheckerPack}
+          factoryOt={factoryOtInfo}
           onFinalize={onFinalize}
           onReopen={onRevert}
           busy={finalizing || processing}
+          loadedAt={loadedAt}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          me={profile ? { id: profile.id, role: profile.role } : null}
+          reviewers={reviewerOptions}
+          renderEditor={(id, done) => {
+            const r = rowById[id];
+            if (!r) return null;
+            return (
+              <EmployeePayrollModal
+                key={id} inline
+                row={r} tenant={tenant} profile={profile} month={month} year={year}
+                additions={additions.filter((a) => a.profile_id === id)}
+                advances={advances.filter((a) => a.profile_id === id && a.balance > 0)}
+                onClose={done}
+                onSettingsSaved={onSettingsSaved}
+                onAdditionsChanged={onAdditionsChanged}
+                onAdvancesChanged={onAdvancesChanged}
+                onEmployeePatched={onEmployeePatched}
+                onSalaryChanged={onRefresh}
+              />
+            );
+          }}
         />
       )}
 
@@ -1406,6 +1750,8 @@ export default function RaniwalaPayrollSection({
           onSettingsSaved={onSettingsSaved}
           onAdditionsChanged={onAdditionsChanged}
           onAdvancesChanged={onAdvancesChanged}
+          onEmployeePatched={onEmployeePatched}
+          onSalaryChanged={onRefresh}
         />
       )}
     </>

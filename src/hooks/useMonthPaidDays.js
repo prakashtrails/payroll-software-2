@@ -7,7 +7,7 @@ import { fetchMonthPaidDays, subscribePayrollMonthInputs } from '@/services/payr
 const EDGE_DAYS = 3; // same as Run Payroll's SANDWICH_EDGE_DAYS
 const EMPTY = {
   absent: new Set(), leave: new Set(), halfLeave: new Set(), namedLeave: {}, paidDays: null, daysCounted: null, running: false, through: null,
-  source: null, attendancePaidDays: null, lateDays: null, neverPresent: false, presentDays: null,
+  source: null, attendancePaidDays: null, lateDays: null, neverPresent: false, presentDays: null, hrPaidDays: null,
 };
 
 const fmtDays = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ''));
@@ -20,9 +20,10 @@ const RULE = 'Weekly offs, holidays and paid leave are paid; absent days, unpaid
  * From attendance: "Paid Days till 31 Oct" while the month runs, "Paid Days (of 30)" after.
  * Once HR set the month's paid days on Run Payroll, or the payslip is out,
  * that figure, with a note saying where it comes from.
- * `showAttendance`: full HR only — the attendance figure next to HR's /
- * the payslip's. The employee and HR Support see only what is paid; a gap is
- * HR's to settle (Difference › Attendance Difference, 20261121_3).
+ * `showAttendance`: full HR only — "HR correction · attendance N" when the
+ * paid days HR typed differ from attendance (Dec 2026), nothing when they
+ * come from attendance. The employee and HR Support see only what is paid; a
+ * gap is HR's to settle (Difference › Attendance Difference, 20261121_3).
  * `forOther`: someone else's figure (the L1's view of a member, 20261122_1),
  * so the note doesn't say "your".
  */
@@ -30,6 +31,21 @@ export function paidDaysBox(monthPay, { showAttendance = false, forOther = false
   if (monthPay?.paidDays == null) return null;
   const value = fmtDays(monthPay.paidDays);
   const fromAtt = showAttendance && monthPay.attendancePaidDays != null ? fmtDays(monthPay.attendancePaidDays) : null;
+  // Full HR: paid days HR corrected on Run Payroll (differ from attendance,
+  // both before the late cut) say "HR correction", before and after the
+  // payslip; paid days from attendance carry no note.
+  if (showAttendance && monthPay.source !== 'attendance') {
+    const corrected = monthPay.hrPaidDays != null && fromAtt != null && fmtDays(monthPay.hrPaidDays) !== fromAtt;
+    const late = monthPay.source === 'hr' && monthPay.lateDays
+      ? `after ${fmtDays(monthPay.lateDays)} late deduction day${monthPay.lateDays === 1 ? '' : 's'}` : '';
+    const from = monthPay.source === 'payslip' ? "The paid days on this month's payslip." : `Set on Run Payroll${late ? `, ${late}` : ''}.`;
+    return {
+      value,
+      label: monthPay.running && monthPay.source === 'hr' ? 'Paid Days' : `Paid Days (of ${monthPay.daysCounted})`,
+      title: `${from}${corrected ? ` Corrected by HR — attendance alone gives ${fromAtt}.` : ''} ${RULE}`,
+      note: [corrected ? `HR correction · attendance ${fromAtt}` : '', late].filter(Boolean).join(', ') || null,
+    };
+  }
   if (monthPay.source === 'payslip') {
     return {
       value,
@@ -145,6 +161,7 @@ export function useMonthPaidDays({ tenant, employee, outlet, year, month, reload
         paidDays: raniwala ? paidDays : null, daysCounted, running, through,
         source: raniwala ? source : null, attendancePaidDays: raniwala ? attendancePaidDays : null,
         lateDays, neverPresent: !!r.neverPresent, presentDays: r.presentDays,
+        hrPaidDays: raniwala ? set?.hrPaidDays ?? null : null,
       });
     });
     return () => { cancelled = true; };

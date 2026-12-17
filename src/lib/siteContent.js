@@ -44,7 +44,12 @@ export const WHATS_NEW = [
  * listed publicly. The section stays hidden while this list is empty.
  *   { name: 'Company name', logo: '/clients/company.png' (optional), sector: 'Retail' (optional) }
  */
-export const CLIENTS = [];
+export const CLIENTS = [
+  { name: 'Raniwala 1881', logo: '/clients/raniwala.png', sector: 'Jewellery', bg: '#FFFFFF' },
+  { name: 'Coffee Sutra', logo: '/clients/coffee-sutra.png', sector: 'Specialty coffee', bg: '#192C4F' },
+  { name: 'Rustic by OTH', logo: '/clients/rustic-oth.png', sector: 'Restaurant', bg: '#FEFBF4' },
+  { name: 'The Lama by OTH', logo: '/clients/the-lama-oth.png', sector: 'Restaurant', bg: '#B83431' },
+];
 
 /** /erp "coming soon" page (pending-list item 6). */
 export const ERP_MODULES = [

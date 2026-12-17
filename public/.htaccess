@@ -1,5 +1,13 @@
 # Hostinger (LiteSpeed) config for the CrewCore SPA. Vite copies this into dist/.
 
+# LiteSpeed serves .mjs as text/plain, and browsers refuse to run a module
+# script with that type: the PDF reader's worker (pdf.worker.min-*.mjs, used
+# by Resume Screening to read PDF resumes) then fails to load and every PDF
+# upload fails with "Setting up fake worker failed".
+<IfModule mod_mime.c>
+  AddType text/javascript .mjs
+</IfModule>
+
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /

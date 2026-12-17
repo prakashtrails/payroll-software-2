@@ -10,6 +10,7 @@ import {
 } from '@/services/onboardingService';
 import { listActiveEmployees } from '@/services/employeeService';
 import { fullName, fmt } from '@/lib/helpers';
+import { groupTasksBySop } from '@/lib/recruitmentSop';
 
 const STATUS_BADGE = { 'In Progress': 'badge-info', Completed: 'badge-success', Cancelled: 'badge-danger' };
 const TASK_STATUS_BADGE = { Pending: 'badge-warning', 'In Progress': 'badge-info', Done: 'badge-success' };
@@ -25,7 +26,7 @@ export default function OnboardingPage() {
   const [newItem, setNewItem] = useState({ title: '', description: '', category: 'General' });
 
   const [showStartModal, setShowStartModal] = useState(false);
-  const [startForm, setStartForm] = useState({ profile_id: '', target_date: '', notes: '' });
+  const [startForm, setStartForm] = useState({ profile_id: '', join_date: '', target_date: '', notes: '' });
 
   const [activeProcess, setActiveProcess] = useState(null);
   const [kraTargetId, setKraTargetId] = useState('');
@@ -69,7 +70,7 @@ export default function OnboardingPage() {
     if (error) return showToast('Failed: ' + error.message, 'error');
     showToast('Onboarding started', 'success');
     setShowStartModal(false);
-    setStartForm({ profile_id: '', target_date: '', notes: '' });
+    setStartForm({ profile_id: '', join_date: '', target_date: '', notes: '' });
     fetchData();
   };
 
@@ -144,13 +145,20 @@ export default function OnboardingPage() {
               </div>
               {items.length === 0 ? (
                 <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>No checklist items yet — add the tasks every new hire should complete.</p>
-              ) : items.map((item) => (
-                <div key={item.id} className="settings-list-row">
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>{item.title} <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>· {item.category}</span></div>
-                    {item.description && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{item.description}</div>}
+              ) : groupTasksBySop(items).map((g) => (
+                <div key={g.name} style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', margin: '8px 0 4px' }}>
+                    {g.name}{g.meta && <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}> · {g.meta.step} · {g.meta.owner}</span>}
                   </div>
-                  <button className="btn btn-outline btn-icon btn-sm" style={{ color: 'var(--danger)' }} onClick={async () => { await deleteChecklistItem(item.id); fetchData(); }}><i className="fas fa-trash" /></button>
+                  {g.tasks.map((item) => (
+                    <div key={item.id} className="settings-list-row">
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{item.title}</div>
+                        {item.description && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{item.description}</div>}
+                      </div>
+                      <button className="btn btn-outline btn-icon btn-sm" style={{ color: 'var(--danger)' }} onClick={async () => { await deleteChecklistItem(item.id); fetchData(); }}><i className="fas fa-trash" /></button>
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
@@ -196,6 +204,11 @@ export default function OnboardingPage() {
             <option value="">Select employee</option>
             {employees.map((e) => <option key={e.id} value={e.id}>{fullName(e)}</option>)}
           </select>
+        </div>
+        <div className="form-group">
+          <label className="form-label">Date of Joining</label>
+          <input className="form-input" type="date" value={startForm.join_date} onChange={(e) => setStartForm({ ...startForm, join_date: e.target.value })} />
+          <div className="form-hint">Sets each task's due date: IT/Admin 3 days before, KRA and pre-joining the day before, the rest on the day.</div>
         </div>
         <div className="form-group">
           <label className="form-label">Target Completion Date</label>
@@ -254,14 +267,20 @@ export default function OnboardingPage() {
 
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Task</th><th>Category</th><th>Status</th></tr></thead>
+                <thead><tr><th>Task</th><th>Due</th><th>Status</th></tr></thead>
                 <tbody>
                   {(activeProcess.tasks || []).length === 0 ? (
                     <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 16 }}>No tasks on this process.</td></tr>
-                  ) : activeProcess.tasks.map((t) => (
+                  ) : groupTasksBySop(activeProcess.tasks).flatMap((g) => [
+                    <tr key={`g-${g.name}`}>
+                      <td colSpan={3} style={{ fontSize: 12, fontWeight: 700, background: 'var(--bg)' }}>
+                        {g.name}{g.meta && <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}> · {g.meta.step} · {g.meta.owner}</span>}
+                      </td>
+                    </tr>,
+                    ...g.tasks.map((t) => (
                     <tr key={t.id}>
                       <td style={{ fontSize: 13 }}>{t.title}</td>
-                      <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t.category}</td>
+                      <td style={{ fontSize: 12, color: t.status !== 'Done' && t.due_date && t.due_date < new Date().toISOString().slice(0, 10) ? 'var(--danger)' : 'var(--text-muted)' }}>{t.due_date ? fmt.date(t.due_date) : '—'}</td>
                       <td>
                         <select className="form-select" style={{ fontSize: 12, padding: '4px 8px' }} value={t.status} onChange={(e) => handleTaskStatus(t.id, e.target.value)}>
                           <option>Pending</option>
@@ -270,7 +289,8 @@ export default function OnboardingPage() {
                         </select>
                       </td>
                     </tr>
-                  ))}
+                    )),
+                  ])}
                 </tbody>
               </table>
             </div>

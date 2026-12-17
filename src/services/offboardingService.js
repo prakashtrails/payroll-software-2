@@ -22,7 +22,7 @@ export async function deleteChecklistItem(id) {
 export async function listProcesses(tenantId) {
   const { data, error } = await supabase
     .from('offboarding_processes')
-    .select('*, profile:profile_directory!offboarding_processes_profile_id_fkey(first_name, middle_name, last_name, department), tasks:offboarding_process_tasks(id, title, category, status)')
+    .select('*, profile:profile_directory!offboarding_processes_profile_id_fkey(first_name, middle_name, last_name, department, employee_id), tasks:offboarding_process_tasks(id, title, category, status)')
     .eq('tenant_id', tenantId)
     .order('created_at', { ascending: false });
   return { data: data || [], error };

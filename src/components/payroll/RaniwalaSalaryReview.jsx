@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Modal from '@/components/Modal';
+import './SalarySheetReview.css';
 import { showToast } from '@/components/Toast';
 import { fmt, monthLabel } from '@/lib/helpers';
 import { fetchPayroll } from '@/services/payrollService';
-import { reviewAnomalies, anomalyCounts, worstLevel, ANOMALY_TYPES } from '@/lib/salarySheetReview';
-import { RANIWALA_RULES } from '@/lib/raniwalaPayroll';
+import { reviewAnomalies, anomalyCounts, worstLevel, ANOMALY_TYPES, prevSlipInfo } from '@/lib/salarySheetReview';
+import { RANIWALA_RULES, parseBreakdown } from '@/lib/raniwalaPayroll';
+import { checkerHighlights, figuresIdOfLines, bankPayout, bankItem, attendanceCorrections } from '@/lib/checkerPack';
+import { fetchAttendanceCorrections } from '@/services/attendanceService';
+import { fetchCheckerSignoffs, saveCheckerSignoff, subscribeCheckerSignoffs } from '@/services/checkerSignoffService';
+import CheckerCheckPanel, { isChecked, signoffDrift } from './CheckerCheckPanel';
 import {
   FILTER_GROUPS, CHECK_VIEWS, filterLabel, toggleQuickFilter, quickFilterMatches, numericColumns, applySheetFilters,
   parseColumnFilter,
@@ -17,6 +22,19 @@ const small = { fontSize: 11, ...muted };
 const LEVEL_BG = { error: 'rgba(239, 68, 68, 0.18)', warn: 'rgba(245, 158, 11, 0.22)', info: 'rgba(59, 130, 246, 0.12)' };
 const LEVEL_FG = { error: 'var(--danger)', warn: 'var(--warning)', info: 'var(--primary)' };
 const LEVEL_ICON = { error: 'fa-times-circle', warn: 'fa-exclamation-triangle', info: 'fa-info-circle' };
+// The checker panel's items, by how much they matter.
+const TONE = {
+  bad: { color: 'var(--danger)', icon: 'fa-times-circle', label: 'Error' },
+  warn: { color: 'var(--warning)', icon: 'fa-exclamation-triangle', label: 'Warning' },
+  info: { color: 'var(--primary)', icon: 'fa-info-circle', label: 'Note' },
+  ok: { color: 'var(--success)', icon: 'fa-check-circle', label: 'OK' },
+};
+// Names on a checker card; the rest are one click away (the card opens them all).
+const NAMES_SHOWN = 3;
+// What a checker card's count is of.
+const countUnit = (id, n) => (id === 'corrections' ? 'to look at' : n === 1 ? 'employee' : 'employees');
+const STATE_LABEL = { draft: 'Draft', held: 'Processed · not released', final: 'Final · released' };
+const STATE_ICON = { draft: 'fa-pen', held: 'fa-eye-slash', final: 'fa-lock' };
 
 // Columns shown as text / plain numbers rather than rupees.
 const isDayKey = (k) => /DAYS/.test(k);
@@ -29,7 +47,11 @@ function show(key, value) {
   return <span style={{ color: value < 0 ? 'var(--danger)' : undefined }}>{fmt(value)}</span>;
 }
 
-/** TDS per month, saved on leaving the box (it carries on to later months). */
+/**
+ * TDS per month, saved on leaving the box (it carries on to later months).
+ * A save that fails puts the saved figure back in the box, so what is on
+ * screen is never a figure the database does not have.
+ */
 function TdsCell({ value, onSave }) {
   const [text, setText] = useState(String(value ?? 0));
   const [saving, setSaving] = useState(false);
@@ -38,8 +60,9 @@ function TdsCell({ value, onSave }) {
     const n = Math.max(0, Number(text) || 0);
     if (n === Number(value || 0)) return;
     setSaving(true);
-    await onSave(n);
-    setSaving(false);
+    let ok = false;
+    try { ok = (await onSave(n)) !== false; } finally { setSaving(false); }
+    if (!ok) setText(String(value ?? 0));
   };
   return (
     <input className="form-input" type="number" min="0" value={text} disabled={saving}
@@ -48,6 +71,27 @@ function TdsCell({ value, onSave }) {
       onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
       style={{ width: 80, padding: '3px 6px', fontSize: 12 }} />
   );
+}
+
+/**
+ * The inline editor's box: as wide as the visible part of the sheet and
+ * pinned to its left edge, so it stays in view however far the sheet is
+ * scrolled sideways.
+ */
+function StickyBox({ children }) {
+  const ref = useRef(null);
+  const [width, setWidth] = useState(null);
+  useLayoutEffect(() => {
+    const wrap = ref.current?.closest('.srv-grid-wrap');
+    if (!wrap) return undefined;
+    const fit = () => setWidth(wrap.clientWidth - 2);
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(wrap);
+    ref.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return () => ro.disconnect();
+  }, []);
+  return <div ref={ref} className="srv-editor-box" style={width ? { width } : undefined}>{children}</div>;
 }
 
 /**
@@ -66,7 +110,8 @@ export default function RaniwalaSalaryReview({
   readOnly, canEdit, daysLocked = false, stale = [], outletScoped = null, formulas = {}, ties = [],
   paidDaysOf, onPaidDays, lateOf, onLate, tdsOf, onTds, onDetails, onViewSlip,
   inputsStatus, unsavedCount = 0, onSaveInputs,
-  onDownload, onFinalize, onReopen, busy,
+  onDownload, onCheckerPack, onFinalize, onReopen, busy, factoryOt = null,
+  loadedAt = null, refreshing = false, onRefresh, me = null, reviewers = [], renderEditor = null,
 }) {
   const [filter, setFilter] = useState('all'); // 'all' | 'issues' | 'error' | 'warn' | <anomaly code>
   const [search, setSearch] = useState('');
@@ -77,29 +122,232 @@ export default function RaniwalaSalaryReview({
   const [lowPresent, setLowPresent] = useState(20);
   const [colFilters, setColFilters] = useState({});
   const [showColFilters, setShowColFilters] = useState(true);
-  const [showSidebar, setShowSidebar] = useState(true);
+  // Filters open beside the sheet on a wide screen; on a tablet the sheet gets the room.
+  const [showSidebar, setShowSidebar] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1100);
   const [view, setView] = useState('all'); // CHECK_VIEWS id: which columns are on screen
   const [collapsed, setCollapsed] = useState(['pf-detail']); // sidebar sections folded
   const [sort, setSort] = useState(null); // { key, dir: 1 | -1 }
   const [showInactive, setShowInactive] = useState(false);
-  const [prevNet, setPrevNet] = useState({});
+  const [prev, setPrev] = useState({});
+  const [packBusy, setPackBusy] = useState(false);
+  const [showChecker, setShowChecker] = useState(true);
+  const [corrections, setCorrections] = useState(null); // attendance_audit_log rows of the month
+  const [openList, setOpenList] = useState(null); // checker card opened: its employees and sign-off (its id)
+  // Checkpoint per check — reviewer HR assigned + HR's tick (payroll_checker_signoffs): { [check id]: row }.
+  const [signoffs, setSignoffs] = useState({});
+  const [signoffsOff, setSignoffsOff] = useState(false); // table not on the database yet
+  // HR (admin), the super admin and management assign and tick; everyone else reads.
+  const canSign = ['admin', 'superadmin', 'management'].includes(me?.role);
+  const sheetRef = useRef(null);
+  // Payslip not generated yet: the employee open for editing right in the sheet (their id).
+  const [editingId, setEditingId] = useState(null);
   const monthText = monthLabel(month, year);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const monthEndKey = `${year}-${pad2(month + 1)}-${pad2(new Date(year, month + 1, 0).getDate())}`;
+  // Read again whenever Run Payroll reloads its figures (open, Refresh, back on the tab).
+  const loadStamp = loadedAt ? new Date(loadedAt).getTime() : 0;
 
-  // Last month's net pay per employee, for the "far from last month" check.
+  // The browser's Back button closes the sheet, not the page behind it. Open
+  // adds a history entry (same URL) for the sheet; Back steps off it and the
+  // sheet closes. Closed any other way (×, Escape, Finalize) that entry is
+  // taken off again, so the next Back leaves Run Payroll as before. Taken off
+  // a moment later, and only if the sheet is still closed, so a quick
+  // re-mount (React StrictMode) keeps it.
+  const openRef = useRef(open);
+  openRef.current = open;
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; });
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return undefined;
+    const st = window.history.state;
+    if (!st?.salarySheetOpen) {
+      window.history.pushState({ ...(st || {}), salarySheetOpen: `${Date.now()}-${Math.random()}` }, '');
+    }
+    const mine = window.history.state?.salarySheetOpen;
+    let popped = false;
+    const onPop = () => {
+      if (window.history.state?.salarySheetOpen === mine) return;
+      popped = true;
+      onCloseRef.current?.();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      if (popped) return;
+      setTimeout(() => {
+        const stillOpen = openRef.current && mountedRef.current;
+        if (!stillOpen && window.history.state?.salarySheetOpen === mine) window.history.back();
+      }, 0);
+    };
+  }, [open]);
+
+  // The month's attendance corrections (checker list point 9) — read-only.
+  // Read again on each reload, so a correction made meanwhile shows; the list
+  // on screen stays until the new one is in (cleared only for another month).
+  const corrKey = useRef('');
+  useEffect(() => {
+    if (!open || !tenantId) return undefined;
+    let cancelled = false;
+    const key = `${tenantId}:${year}-${month}`;
+    if (corrKey.current !== key) { corrKey.current = key; setCorrections(null); }
+    fetchAttendanceCorrections(tenantId, `${year}-${pad2(month + 1)}-01`, monthEndKey).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) showToast('Could not load the attendance corrections: ' + error.message, 'warning');
+      setCorrections((cur) => (error && cur ? cur : data || []));
+    });
+    return () => { cancelled = true; };
+  }, [open, tenantId, month, year, loadStamp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Last month's payslips: net pay (the "far from last month" check), bank
+  // account (bank changed) and advance balance (Checker Pack).
   useEffect(() => {
     if (!open || !tenantId) return undefined;
     let cancelled = false;
     const pm = month === 0 ? 11 : month - 1;
     const py = month === 0 ? year - 1 : year;
-    fetchPayroll(tenantId, pm, py, 'Compliance').then(({ data }) => {
-      if (cancelled) return;
-      setPrevNet(Object.fromEntries((data?.payslips || []).map((s) => [s.profile_id, Number(s.net_pay) || 0])));
+    fetchPayroll(tenantId, pm, py, 'Compliance').then(({ data, error }) => {
+      if (cancelled || error) return;
+      setPrev(prevSlipInfo(data?.payslips || [], (s) => parseBreakdown(s).raniwala));
     });
     return () => { cancelled = true; };
-  }, [open, tenantId, month, year]);
+  }, [open, tenantId, month, year, loadStamp]);
 
-  const findings = useMemo(() => reviewAnomalies(lines, { prevNet, stale, ties, formulas }), [lines, prevNet, stale, ties, formulas]);
+  // The month's sign-offs: read on open and on each reload, and live while open
+  // (a tick shows on every open screen the moment it is saved).
+  useEffect(() => {
+    if (!open || !tenantId) return undefined;
+    let cancelled = false;
+    fetchCheckerSignoffs(tenantId, year, month).then(({ data, error, missing }) => {
+      if (cancelled) return;
+      setSignoffsOff(missing);
+      if (error && !missing) showToast('Could not load the checkpoints: ' + error.message, 'warning');
+      if (!error) setSignoffs(data);
+    });
+    return () => { cancelled = true; };
+  }, [open, tenantId, month, year, loadStamp]);
+  useEffect(() => {
+    if (!open || !tenantId || signoffsOff) return undefined;
+    return subscribeCheckerSignoffs(tenantId, (row) => {
+      if (Number(row.year) !== year || Number(row.month) !== month + 1) return;
+      setSignoffs((cur) => ({ ...cur, [row.check_id]: row }));
+    });
+  }, [open, tenantId, month, year, signoffsOff]);
+  // A tick: the database checks it (who, order); the screen shows
+  // only what it saved — a refused tick never shows as ticked.
+  const saveSignoff = async (checkId, patch, existingId) => {
+    const { data, error } = await saveCheckerSignoff(tenantId, year, month, checkId, patch, existingId);
+    if (error) {
+      showToast('Not saved: ' + (error.message || 'could not save the checkpoint'), 'error');
+      const again = await fetchCheckerSignoffs(tenantId, year, month);
+      if (!again.error) setSignoffs(again.data);
+      return false;
+    }
+    setSignoffs((cur) => ({ ...cur, [checkId]: data }));
+    return true;
+  };
+
+  const findings = useMemo(() => reviewAnomalies(lines, { prev, stale, ties, formulas }), [lines, prev, stale, ties, formulas]);
   const counts = useMemo(() => anomalyCounts(findings), [findings]);
+  // Raniwala's payroll checker list (Dec 2026): what the checker looks at, on screen.
+  // Corrections of the employees on this sheet (the outlet on screen).
+  const lineIds = useMemo(() => new Set(lines.map((l) => String(l.id))), [lines]);
+  const myCorrections = useMemo(() => (corrections ? corrections.filter((c) => lineIds.has(String(c.profile_id))) : null), [corrections, lineIds]);
+  const highlights = useMemo(() => checkerHighlights(lines, findings, { ot: factoryOt, corrections: myCorrections, monthEnd: monthEndKey }),
+    [lines, findings, factoryOt, myCorrections, monthEndKey]);
+  const figures = useMemo(() => figuresIdOfLines(lines), [lines]);
+  const showProblem = (code) => {
+    if (!code) return;
+    setFilter(code);
+    const hit = (f) => (code === 'error' || code === 'warn' ? f.level === code : f.code === code);
+    if (lines.some((l) => l.leaver && (findings[l.id] || []).some(hit))) setShowInactive(true);
+  };
+  // A checker card, clicked: its employees and its sign-off open below the
+  // cards, and the salary sheet shows just those employees. Clicked again,
+  // both close.
+  const clickCheck = (h) => {
+    const closing = openList === h.id;
+    setOpenList(closing ? null : h.id);
+    if (h.filter) {
+      if (closing) { if (filter === h.filter) setFilter('all'); } else showProblem(h.filter);
+    } else if (filter !== 'all' && highlights.some((x) => x.filter === filter)) {
+      setFilter('all');
+    }
+  };
+  const listInSheet = (code) => {
+    showProblem(code);
+    requestAnimationFrame(() => sheetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+  // Edit an employee in the sheet (under their row). Inactive ones open their
+  // list first. A row hidden by the filters on screen opens the side panel.
+  const openEditor = (id) => {
+    if (!renderEditor) return onDetails(id);
+    const l = lines.find((x) => String(x.id) === String(id));
+    if (l?.leaver) setShowInactive(true);
+    setEditingId(id);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!document.querySelector(`[data-sheet-row="${CSS.escape(String(id))}"]`)) { setEditingId(null); onDetails(id); }
+    }));
+  };
+  // A month processed meanwhile (payslips generated): nothing is edited any more.
+  useEffect(() => { if (!canEdit) setEditingId(null); }, [canEdit]);
+
+  // The open check follows the figures: one that is cleared closes.
+  const listItem = openList ? highlights.find((h) => h.id === openList) || null : null;
+  // The employees under a check, from the same lines and findings as the card.
+  const peopleOf = (h) => {
+    if (!h) return [];
+    const person = (l, issue, amount = Number(l.record['NET PAY']) || 0) => ({
+      id: l.id, code: l.record['EMP CODE'] || '', name: l.record['EMPLOYEE NAME'] || l.name, outlet: l.record.OUTLET || '',
+      issue, amount, leaver: !!l.leaver, slip: l.slip || null,
+    });
+    if (h.id === 'bank-file') {
+      const byId = Object.fromEntries(lines.map((l) => [String(l.id), l]));
+      return bankPayout(lines.map(bankItem)).left.map((b) => {
+        const l = byId[String(b.id)];
+        return l ? person(l, `${b.reason}${b.bankName ? ` · ${b.bankName}` : ''}${b.bankAcc ? ` · a/c ${b.bankAcc}` : ''}`)
+          : { id: b.id, code: b.code, name: b.name, outlet: b.outlet, issue: b.reason, amount: b.net };
+      });
+    }
+    if (h.id === 'factory-ot') {
+      return (factoryOt?.lines || []).map((o) => ({
+        id: o.id, code: o.code, name: o.name, outlet: o.outlet, amount: Number(o.pay) || 0,
+        issue: `${o.hours} h${o.hrSet ? ` — set by HR, attendance ${Math.round((Number(o.attHours) || 0) * 100) / 100} h` : ' from attendance'}`
+          + `${o.released != null && Number(o.released) !== Number(o.pay) ? ` · released ${fmt(o.released)}` : ''}${o.bankAcc ? '' : ' · no bank account'}`,
+      }));
+    }
+    if (h.id === 'corrections') {
+      const byId = Object.fromEntries(lines.map((l) => [String(l.id), l]));
+      const list = attendanceCorrections(myCorrections || [], { monthEnd: monthEndKey, who: (id) => {
+        const l = byId[String(id)];
+        return l ? { name: l.record['EMPLOYEE NAME'] || l.name, code: l.record['EMP CODE'] || '' } : { name: '', code: '' };
+      } }).filter((c) => !c.bulk && c.flags);
+      const by = {};
+      list.forEach((c) => {
+        const e = (by[c.profileId] ||= { c, n: 0, flags: new Set() });
+        e.n += 1;
+        c.flags.split('; ').forEach((f) => e.flags.add(f.replace(/ \(.*\)$/, '')));
+      });
+      return Object.values(by).sort((a, b) => b.n - a.n).map(({ c, n, flags }) => {
+        const l = byId[String(c.profileId)];
+        const issue = `${n} correction${n === 1 ? '' : 's'}: ${[...flags].join(', ')}`;
+        return l ? { ...person(l, issue), amount: null } : { id: c.profileId, code: c.code, name: c.name || 'Unknown', outlet: '', issue, amount: null };
+      });
+    }
+    if (!h.filter) return [];
+    const codes = h.id === 'no-number' ? ['no-uan', 'no-esic-no'] : null;
+    const hit = (f) => (h.filter === 'error' ? f.level === 'error' : codes ? codes.includes(f.code) : f.code === h.filter);
+    return lines
+      .filter((l) => (findings[l.id] || []).some(hit))
+      .map((l) => person(l, (findings[l.id] || []).filter(hit).map((f) => f.text).join('; ')))
+      .sort((a, b) => Number(a.leaver) - Number(b.leaver) || String(a.name).localeCompare(String(b.name)));
+  };
+  const listPeople = useMemo(() => peopleOf(listItem), [listItem, lines, findings, factoryOt, myCorrections]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toneCount = (tone) => highlights.filter((h) => h.tone === tone).length;
 
   // Every column the download has, part columns (two-run month) included.
   const allSections = useMemo(() => {
@@ -118,7 +366,6 @@ export default function RaniwalaSalaryReview({
     : allCols;
   const keys = cols.flatMap((s) => s.keys);
 
-  const pad2 = (n) => String(n).padStart(2, '0');
   const ctx = {
     lowPaid: Number(lowPaid) || 0,
     lowPresent: Number(lowPresent) || 0,
@@ -248,7 +495,7 @@ export default function RaniwalaSalaryReview({
       ? { color: 'var(--warning)', bg: 'var(--warning-light)', icon: 'fa-eye-slash', text: <>Payroll is processed but <strong>not released</strong>: employees cannot see their payslips yet. To correct a figure, use <strong>Reopen for corrections</strong>; when it is right, <strong>Finalize &amp; release</strong>.</> }
       : { color: 'var(--primary)', bg: 'var(--primary-light)', icon: 'fa-pen', text: readOnly
         ? <>Draft — payroll is not processed yet. Read only.</>
-        : <>Draft — check every figure. Paid days, late deduction days and TDS can be changed right here; arrears, advance, retention and PF in <strong>Details</strong>. Every figure is worked out again as you change them. When it is right, <strong>Finalize</strong>.</> };
+        : <>Draft — check every figure. Paid days, late deduction days and TDS can be changed right in the sheet; <strong>Edit</strong> on a row opens everything else for that employee under it (bank, UAN / ESIC no., salary, retention, PF / ESIC, arrears, advance). Every figure is worked out again as you change them. When it is right, <strong>Finalize</strong>.</> };
 
   // Sidebar groups: Working / Inactive are the two lists, not filters here.
   const groups = FILTER_GROUPS
@@ -295,12 +542,12 @@ export default function RaniwalaSalaryReview({
 
   // One grid: the working employees, and again for the inactive list.
   const renderGrid = (list, emptyText) => (
-        <div style={{ overflow: 'auto', maxHeight: 'calc(100vh - 290px)', border: '1px solid var(--border)', borderRadius: 8 }}>
-          <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12, minWidth: '100%' }}>
+        <div className="srv-grid-wrap">
+          <table className="srv-grid">
             <thead>
               <tr>
                 <th rowSpan={showColFilters ? 3 : 2} onClick={() => sortBy('name')} title="Sort by name"
-                  style={{ ...th, ...stickyCol({ zIndex: 4, top: 0, position: 'sticky', minWidth: 210 }), cursor: 'pointer' }}>Employee{sortMark('name')}</th>
+                  className="srv-colhead" style={{ ...th, ...stickyCol({ zIndex: 4, top: 0, position: 'sticky', minWidth: 230 }), cursor: 'pointer', textAlign: 'left' }}>Employee{sortMark('name')}</th>
                 {cols.map((s) => (
                   <th key={s.title} colSpan={s.keys.length}
                     style={{ ...th, position: 'sticky', top: 0, zIndex: 3, background: argb(s.color), color: '#fff', textAlign: 'center', letterSpacing: 0.5 }}>
@@ -310,7 +557,7 @@ export default function RaniwalaSalaryReview({
               </tr>
               <tr>
                 {keys.map((k) => (
-                  <th key={k} title={`${notes[k] ? `${notes[k]}\n\n` : ''}Click to sort`} onClick={() => sortBy(k)}
+                  <th key={k} title={`${notes[k] ? `${notes[k]}\n\n` : ''}Click to sort`} onClick={() => sortBy(k)} className="srv-colhead"
                     style={{ ...th, position: 'sticky', top: 27, zIndex: 3, textAlign: isTextKey(k) ? 'left' : 'right', cursor: 'pointer', userSelect: 'none' }}>
                     {k}{sortMark(k)}
                   </th>
@@ -344,12 +591,14 @@ export default function RaniwalaSalaryReview({
                 const worst = worstLevel(f.filter((x) => x.level !== 'info'));
                 const byKey = {};
                 f.forEach((x) => { (byKey[x.key] || (byKey[x.key] = [])).push(x); });
+                const editing = editingId === l.id && canEdit && !!renderEditor;
                 return (
-                  <tr key={l.id}>
-                    <td style={{ ...stickyCol(), padding: '6px 8px', borderBottom: '1px solid var(--border)', borderLeft: worst ? `3px solid ${LEVEL_FG[worst]}` : '3px solid transparent' }}>
+                  <Fragment key={l.id}>
+                  <tr data-sheet-row={l.id} className={editing ? 'srv-row-editing' : undefined}>
+                    <td className="srv-sticky" style={{ ...stickyCol({ background: undefined, maxWidth: 300 }), padding: '6px 8px', borderBottom: '1px solid var(--border-light)', borderLeft: worst ? `3px solid ${LEVEL_FG[worst]}` : '3px solid transparent' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{l.name}</div>
+                          <div className="srv-emp-name" title={l.name}>{l.name}</div>
                           <div style={small}>
                             {[l.record['EMP CODE'], l.record.OUTLET].filter(Boolean).join(' · ')}
                             {l.leaver && <span style={{ color: 'var(--danger)' }}> · Inactive</span>}
@@ -364,8 +613,11 @@ export default function RaniwalaSalaryReview({
                         {l.slip ? (
                           <button className="btn btn-outline btn-sm" style={{ padding: '2px 6px' }} title="View payslip" onClick={() => onViewSlip(l.slip)}><i className="fas fa-eye" /></button>
                         ) : canEdit ? (
-                          <button className="btn btn-outline btn-sm" style={{ padding: '2px 6px', fontSize: 11 }} title="Arrear / incentive, advance, retention, PF / ESIC, TDS" onClick={() => onDetails(l.id)}>
-                            <i className="fas fa-edit" /> Details
+                          <button className={`btn btn-sm ${editing ? 'btn-primary' : 'btn-outline'}`} style={{ padding: '2px 6px', fontSize: 11 }}
+                            title={editing ? 'Editing below — press Done to close' : 'Edit everything for this employee right here: bank, UAN / ESIC no., salary, retention, PF / ESIC, TDS, arrear / incentive, advance'}
+                            aria-expanded={editing}
+                            onClick={() => (editing ? null : openEditor(l.id))}>
+                            <i className={`fas ${editing ? 'fa-pen' : 'fa-edit'}`} /> {editing ? 'Editing' : 'Edit'}
                           </button>
                         ) : null}
                       </div>
@@ -376,7 +628,7 @@ export default function RaniwalaSalaryReview({
                       return (
                         <td key={k} title={cell.map((x) => x.text).join('\n') || undefined}
                           style={{
-                            padding: '5px 8px', borderBottom: '1px solid var(--border)', whiteSpace: k === 'ARREAR REMARK' ? 'normal' : 'nowrap',
+                            padding: '5px 8px', borderBottom: '1px solid var(--border-light)', whiteSpace: k === 'ARREAR REMARK' ? 'normal' : 'nowrap',
                             textAlign: isTextKey(k) ? 'left' : 'right', background: lv ? LEVEL_BG[lv] : undefined,
                             fontWeight: k === 'NET PAY' ? 700 : undefined, maxWidth: k === 'ARREAR REMARK' ? 220 : undefined,
                           }}>
@@ -389,6 +641,14 @@ export default function RaniwalaSalaryReview({
                       );
                     })}
                   </tr>
+                  {editing && (
+                    <tr className="srv-editor-row">
+                      <td colSpan={keys.length + 1} style={{ padding: 0, borderBottom: '2px solid var(--primary)' }}>
+                        <StickyBox>{renderEditor(l.id, () => setEditingId(null))}</StickyBox>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -410,92 +670,241 @@ export default function RaniwalaSalaryReview({
         </div>
   );
 
+  const periodText = `${new Date(year, month, 1).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${new Date(year, month + 1, 0).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const titleText = `Salary Sheet Review — ${monthText}`;
+  const loadedText = loadedAt ? new Date(loadedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+  const saving = state === 'draft' && !readOnly && inputsStatus === 'saving';
+  const notSaved = state === 'draft' && !readOnly && inputsStatus === 'error';
+  const syncDot = refreshing || saving ? 'is-busy' : notSaved ? 'is-bad' : unsavedCount > 0 ? 'is-unsaved' : '';
+
   return (
     <Modal
       show={open} onClose={onClose} fullScreen className="modal-wide"
-      title={`Salary Sheet review — ${monthText}`}
-      footer={<>
-        <span style={{ marginRight: 'auto', fontSize: 12, ...muted, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span><strong style={{ color: 'var(--text)' }}>{lines.length}</strong> employees · net pay <strong style={{ color: 'var(--text)' }}>{fmt(netTotal)}</strong></span>
-          {state === 'draft' && !readOnly && inputsStatus === 'saving' && <span><i className="fas fa-spinner fa-spin" /> Saving…</span>}
-          {state === 'draft' && !readOnly && inputsStatus === 'error' && <span style={{ color: 'var(--danger)' }}><i className="fas fa-exclamation-circle" /> Not saved</span>}
-          {state === 'draft' && !readOnly && unsavedCount > 0 && (
-            <button className="btn btn-outline btn-sm" onClick={onSaveInputs} disabled={inputsStatus === 'saving'}><i className="fas fa-save" /> Save ({unsavedCount})</button>
-          )}
+      ariaLabel={titleText}
+      title={(
+        <span className="srv-title">
+          <span className="srv-title-text">{titleText}</span>
+          <span className={`srv-status is-${state}`}>
+            <i className={`fas ${STATE_ICON[state] || 'fa-pen'}`} /> {STATE_LABEL[state] || state}{state === 'draft' && readOnly ? ' · read only' : ''}
+          </span>
+          <span className="srv-title-sub">Pay period {periodText}</span>
         </span>
-        <button className="btn btn-outline btn-sm" onClick={() => onDownload(false)} disabled={busy}>
-          <i className="fas fa-file-excel" /> {state === 'final' ? 'Download final salary sheet' : state === 'held' ? 'Download (not released)' : 'Download draft'}
-        </button>
-        <button className={`btn btn-sm ${filtersOn ? 'btn-primary' : 'btn-outline'}`} onClick={downloadShown} disabled={busy || !visible.length}
-          title="Download only the rows on screen now (inactive ones only when their list is open), in this order, with the filters written on the sheet">
-          <i className="fas fa-filter" /> Download shown rows ({visible.length})
-        </button>
-        {lines.some((l) => l.leaver) && (
-          <button className="btn btn-outline btn-sm" onClick={() => onDownload(true)} disabled={busy}>
-            <i className="fas fa-file-excel" /> Inactive sheet
-          </button>
-        )}
-        {!readOnly && state !== 'draft' && (
-          <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger)' }} onClick={onReopen} disabled={busy}
-            title={state === 'final' ? 'Deletes the processed payslips (employees stop seeing them) so the figures can be corrected and finalized again' : 'Deletes the processed payslips so the figures can be corrected'}>
-            <i className="fas fa-undo" /> Reopen for corrections
-          </button>
-        )}
-        {!readOnly && state !== 'final' && (
-          <button className="btn btn-success btn-sm" onClick={finalize} disabled={busy || !lines.length}
-            title={outletScoped ? 'Switch to All outlets to finalize' : counts.error ? 'Correct the red errors first' : 'Process the payroll from these figures and release the payslips to employees'}>
-            {busy
-              ? <><div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> Finalizing…</>
-              : <><i className="fas fa-check-double" /> {state === 'held' ? 'Finalize & release' : 'Finalize salary sheet'}</>}
-          </button>
-        )}
-      </>}
+      )}
+      footer={(
+        <div className="srv-footer">
+          <div className="srv-footer-stats">
+            <span className="srv-stat"><strong>{lines.length}</strong> employees</span>
+            <span className="srv-stat">Net pay <strong>{fmt(netTotal)}</strong></span>
+            <span className="srv-stat" title="The same ID is on the salary sheet, the Checker Pack and the bank file of these figures. Any change to a net pay or a bank account gives a new ID — check the ID on what you are given matches.">
+              Figures ID <code>{figures}</code>
+            </span>
+            {saving && <span className="srv-stat"><i className="fas fa-spinner fa-spin" /> Saving…</span>}
+            {notSaved && <span className="srv-stat" style={{ color: 'var(--danger)' }}><i className="fas fa-exclamation-circle" /> Not saved</span>}
+            {state === 'draft' && !readOnly && inputsStatus === 'saved' && unsavedCount === 0 && (
+              <span className="srv-stat" style={{ color: 'var(--success)' }}><i className="fas fa-check" /> All saved</span>
+            )}
+            {state === 'draft' && !readOnly && unsavedCount > 0 && (
+              <button className="btn btn-outline btn-sm" onClick={onSaveInputs} disabled={inputsStatus === 'saving'}><i className="fas fa-save" /> Save ({unsavedCount})</button>
+            )}
+          </div>
+          <div className="srv-footer-actions">
+            <button className="btn btn-outline btn-sm" onClick={() => onDownload(false)} disabled={busy}>
+              <i className="fas fa-file-excel" /> {state === 'final' ? 'Download final salary sheet' : state === 'held' ? 'Download (not released)' : 'Download draft'}
+            </button>
+            {onCheckerPack && (
+              <button className="btn btn-outline btn-sm" disabled={busy || packBusy || !lines.length || corrections === null}
+                onClick={async () => { setPackBusy(true); try { await onCheckerPack({ findings, prev, corrections: corrections || [] }); } finally { setPackBusy(false); } }}
+                title="Payroll checker's workbook: headcount bridge, outlet totals, gross check, PF / ESIC / TDS, bank file check, every list to look through, an attendance sample and the 22-point sign-off">
+                <i className={`fas ${packBusy ? 'fa-spinner fa-spin' : 'fa-clipboard-check'}`} /> Checker Pack
+              </button>
+            )}
+            <button className={`btn btn-sm ${filtersOn ? 'btn-primary' : 'btn-outline'}`} onClick={downloadShown} disabled={busy || !visible.length}
+              title="Download only the rows on screen now (inactive ones only when their list is open), in this order, with the filters written on the sheet">
+              <i className="fas fa-filter" /> Download shown rows ({visible.length})
+            </button>
+            {lines.some((l) => l.leaver) && (
+              <button className="btn btn-outline btn-sm" onClick={() => onDownload(true)} disabled={busy}>
+                <i className="fas fa-file-excel" /> Inactive sheet
+              </button>
+            )}
+            {!readOnly && <span className="srv-footer-sep" aria-hidden="true" />}
+            {!readOnly && state !== 'draft' && (
+              <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger)' }} onClick={onReopen} disabled={busy}
+                title={state === 'final' ? 'Deletes the processed payslips (employees stop seeing them) so the figures can be corrected and finalized again' : 'Deletes the processed payslips so the figures can be corrected'}>
+                <i className="fas fa-undo" /> Reopen for corrections
+              </button>
+            )}
+            {!readOnly && state !== 'final' && (
+              <button className="btn btn-success btn-sm btn-finalize" onClick={finalize} disabled={busy || !lines.length}
+                title={outletScoped ? 'Switch to All outlets to finalize' : counts.error ? 'Correct the red errors first' : 'Process the payroll from these figures and release the payslips to employees'}>
+                {busy
+                  ? <><div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> Finalizing…</>
+                  : <><i className="fas fa-check-double" /> {state === 'held' ? 'Finalize & release' : 'Finalize salary sheet'}</>}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     >
-      <div style={{ display: 'flex', gap: 10, padding: '10px 14px', borderRadius: 8, marginBottom: 12, fontSize: 13, background: banner.bg, color: 'var(--text)' }}>
-        <i className={`fas ${banner.icon}`} style={{ color: banner.color, marginTop: 3 }} />
+     <div className="srv">
+      <div className="srv-sync" role="status" aria-live="polite">
+        <span className={`srv-sync-dot ${syncDot}`} aria-hidden="true" />
+        <span>
+          {refreshing
+            ? 'Reading the latest saved figures…'
+            : <>Same figures as Run Payroll{loadedText ? <> · read from the database at <strong style={{ color: 'var(--text)' }}>{loadedText}</strong></> : ''}</>}
+          {unsavedCount > 0 && !refreshing && <> · {unsavedCount} employee(s) typed, saving</>}
+        </span>
+        {onRefresh && (
+          <button type="button" className="srv-link-btn" onClick={onRefresh} disabled={refreshing || busy}
+            title="Read every figure again from the database: attendance, bank details, arrears, advances, TDS and the paid / late days saved elsewhere">
+            <i className={`fas fa-sync-alt ${refreshing ? 'fa-spin' : ''}`} /> Refresh
+          </button>
+        )}
+      </div>
+
+      <div className="srv-banner" style={{ '--srv-tone': banner.color }}>
+        <i className={`fas ${banner.icon}`} />
         <span>
           {banner.text}
           {state === 'draft' && canEdit && daysLocked && <> Two-run month: paid days are set in each part, not here.</>}
           {outletScoped && state !== 'final' && !readOnly && (
-            <div style={{ marginTop: 4, color: 'var(--warning)' }}>
+            <div className="srv-banner-note">
               <i className="fas fa-store" /> Only <strong>{outletScoped}</strong> is shown. Switch to All outlets to finalize — the final sheet covers every employee.
             </div>
           )}
         </span>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, marginBottom: 12 }}>
-        {statutory.map((st) => (
-          <div key={st.name} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '8px 12px', fontSize: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, marginBottom: 4 }}>
-              <span>{st.name} · {st.on} of {visible.length} employees{filtersOn || !showInactive ? ' shown' : ''}</span>
-              <span>Wage {fmt(st.wage)}</span>
+      <section className="srv-section" aria-label="Payroll summary">
+        <div className="srv-summary">
+          {statutory.map((st) => (
+            <div key={st.name} className="srv-card">
+              <div className="srv-card-head">
+                <span className="srv-card-title">{st.name} summary</span>
+                <span className="srv-chip" title={filtersOn || !showInactive ? 'Totals of the rows on screen — a filter shows its own totals' : 'Totals of every row'}>
+                  {st.on} of {visible.length} employees{filtersOn || !showInactive ? ' shown' : ''}
+                </span>
+              </div>
+              <dl className="srv-figs">
+                <dt>Employees</dt><dd>{st.on}</dd>
+                <dt>Total {st.name} wage</dt><dd>{fmt(st.wage)}</dd>
+                <dt>Employee {st.eeRate}%</dt><dd className="is-deduct">{fmt(st.ee)}</dd>
+                <dt>Company {st.erRate}%</dt><dd>{fmt(st.er)}</dd>
+                <dt className="is-total">To deposit</dt><dd className="is-total">{fmt(st.ee + st.er)}</dd>
+              </dl>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <span>Employee {st.eeRate}% <strong style={{ color: 'var(--danger)' }}>{fmt(st.ee)}</strong></span>
-              <span>Company {st.erRate}% <strong>{fmt(st.er)}</strong></span>
-              <span>To deposit <strong>{fmt(st.ee + st.er)}</strong></span>
+          ))}
+          <div className={`srv-card srv-recon ${notTied ? 'is-bad' : 'is-ok'}`} title={ties.map((t) => `${t.key} = ${t.label}`).join('\n')}>
+            <div className="srv-card-head">
+              <span className="srv-card-title">Payroll reconciliation</span>
+              <span className="srv-chip">{lines.length} employees</span>
             </div>
-          </div>
-        ))}
-        <div style={{ border: `1px solid ${notTied ? 'var(--danger)' : 'var(--success)'}`, borderRadius: 8, padding: '8px 12px', fontSize: 12 }}
-          title={ties.map((t) => `${t.key} = ${t.label}`).join('\n')}>
-          <div style={{ fontWeight: 700, marginBottom: 4, color: notTied ? 'var(--danger)' : 'var(--success)' }}>
-            <i className={`fas ${notTied ? 'fa-times-circle' : 'fa-check-circle'}`} />{' '}
-            {notTied ? `${notTied} employee(s) do not add up` : `Every line adds up (${lines.length})`}
-          </div>
-          <div style={muted}>
-            Checked on each line: earned gross = Basic + HRA, total earnings, PF / ESIC on their wage, total deductions, net pay, earned CTC, advance balance. Hover for the list.
+            <div className="srv-recon-status">
+              <i className={`fas ${notTied ? 'fa-times-circle' : 'fa-check-circle'}`} />
+              <span style={{ flex: 1 }}>{notTied ? `${notTied} employee(s) do not add up` : `Every line adds up (${lines.length})`}</span>
+              {notTied > 0 && (
+                <button type="button" className="srv-link-btn" style={{ color: 'inherit' }} onClick={() => listInSheet('mismatch')}>List them</button>
+              )}
+            </div>
+            <div className="srv-recon-note">
+              Checked on each line: earned gross = Basic + HRA, total earnings, PF / ESIC on their wage, total deductions, net pay, earned CTC, advance balance. Hover for the list.
+            </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <section className="srv-checker" aria-label="For the payroll checker">
+        <div className="srv-section-head" style={{ marginBottom: 0 }}>
+          <i className="fas fa-clipboard-check" style={{ color: 'var(--primary)' }} />
+          <strong style={{ fontSize: 14 }}>For the payroll checker</strong>
+          <span className="srv-tally">
+            {toneCount('bad') > 0 && <span className="srv-chip is-bad"><i className="fas fa-times-circle" /> {toneCount('bad')} error{toneCount('bad') === 1 ? '' : 's'}</span>}
+            {toneCount('warn') > 0 && <span className="srv-chip is-warn"><i className="fas fa-exclamation-triangle" /> {toneCount('warn')} warning{toneCount('warn') === 1 ? '' : 's'}</span>}
+            {toneCount('info') > 0 && <span className="srv-chip is-info"><i className="fas fa-info-circle" /> {toneCount('info')} note{toneCount('info') === 1 ? '' : 's'}</span>}
+            {toneCount('bad') + toneCount('warn') === 0 && <span className="srv-chip is-ok"><i className="fas fa-check-circle" /> Nothing to fix</span>}
+          </span>
+          <span className="srv-section-hint">
+            {highlights.length > 1
+              ? 'Click a card to see its employees, assign an employee to review it, and tick it once it is checked.'
+              : 'Nothing to look at beyond the bank file — click the card to tick it.'}
+          </span>
+          <button type="button" className="btn btn-outline btn-sm" style={{ padding: '2px 10px' }} onClick={() => setShowChecker((v) => !v)} aria-expanded={showChecker}>
+            <i className={`fas fa-chevron-${showChecker ? 'up' : 'down'}`} /> {showChecker ? 'Hide' : 'Show'}
+          </button>
+        </div>
+        {showChecker && (
+          <>
+            <div className="srv-checks">
+              {highlights.map((h) => {
+                const tone = TONE[h.tone] || TONE.info;
+                const on = openList === h.id;
+                const more = h.names.length - NAMES_SHOWN;
+                const so = signoffs[h.id];
+                const done = isChecked(so);
+                const drift = signoffDrift(so, h.count);
+                return (
+                  <Fragment key={h.id}>
+                    <div className={`srv-check tone-${h.tone || 'info'} is-clickable${on ? ' is-on' : ''}${done ? ' is-done' : ''}`}
+                      role="button" tabIndex={0} aria-expanded={on}
+                      onClick={() => clickCheck(h)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clickCheck(h); } }}
+                      title={on ? 'Click to close' : 'Click to see the employees under this check and sign it off'}>
+                      <div className="srv-check-top">
+                        <span className="srv-check-icon"><i className={`fas ${tone.icon}`} /></span>
+                        <span className="srv-check-title">
+                          <span className="srv-check-level">{tone.label}</span>
+                          {h.title}
+                        </span>
+                        {h.id !== 'bank-file' && (
+                          <span className="srv-check-count" title={h.inactive ? `${h.count - h.inactive} working + ${h.inactive} on the inactive sheet` : undefined}>
+                            {h.count}
+                            <small>{countUnit(h.id, h.count)}</small>
+                            {h.inactive > 0 && <small>incl. {h.inactive} inactive</small>}
+                          </span>
+                        )}
+                      </div>
+                      <div className="srv-check-detail" title={h.detail}>{h.detail}</div>
+                      {h.names.length > 0 && (
+                        <ul className="srv-check-names">
+                          {h.names.slice(0, NAMES_SHOWN).map((n) => <li key={n}>{n}</li>)}
+                          {more > 0 && <li className="srv-more">+{more} more — click to see all</li>}
+                        </ul>
+                      )}
+                      <div className="srv-check-foot">
+                        <span className={`srv-mini-step${done ? ' is-on' : ''}`} title={done ? `Checked by ${so.checked_name || ''}` : 'Not checked yet'}>
+                          <i className={`fas ${done ? 'fa-check-circle' : 'fa-circle'}`} /> {done ? 'Checked' : 'Not checked'}
+                        </span>
+                        {so?.assigned_name && <span className="srv-mini-step" title="Reviewer assigned by HR"><i className="fas fa-user-check" /> {so.assigned_name}</span>}
+                        {drift != null && <span className="srv-tag is-warn" title={`Ticked when it was ${drift}`}>changed since checked</span>}
+                      </div>
+                    </div>
+                    {on && listItem && (
+                      <div className="srv-check-open">
+                        <CheckerCheckPanel
+                          item={{ ...listItem, amountLabel: listItem.id === 'factory-ot' ? 'OT amount' : 'Net pay',
+                            peopleNote: listItem.id === 'corrections' ? 'every correction is in the Checker Pack › Attendance corrections' : '' }}
+                          people={listPeople}
+                          signoff={signoffs[listItem.id] || null}
+                          me={me} canSign={canSign} unavailable={signoffsOff}
+                          onSave={saveSignoff} reviewers={reviewers}
+                          onClose={() => clickCheck(listItem)}
+                          canEdit={canEdit} onDetails={openEditor} onViewSlip={onViewSlip}
+                          sheetFiltered={!!listItem.filter && filter === listItem.filter}
+                        />
+                      </div>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
+
+      <div className="srv-sheet" ref={sheetRef} style={{ scrollMarginTop: 8 }}>
         {showSidebar && (
-          <aside style={{
-            flex: '0 0 250px', position: 'sticky', top: 0, maxHeight: 'calc(100vh - 190px)', overflowY: 'auto',
-            border: '1px solid var(--border)', borderRadius: 10, background: 'var(--surface)', padding: '10px 6px',
-          }}>
+          <aside className="srv-sidebar" aria-label="Filters">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 8px 8px' }}>
               <strong style={{ fontSize: 13, flex: 1 }}><i className="fas fa-sliders-h" style={{ color: 'var(--primary)' }} /> Filters</strong>
               {filtersOn && <button className="btn btn-outline btn-sm" style={{ padding: '1px 8px', fontSize: 11 }} onClick={clearFilters}>Clear all</button>}
@@ -546,7 +955,7 @@ export default function RaniwalaSalaryReview({
           </aside>
         )}
 
-        <div style={{ flex: '1 1 600px', minWidth: 0 }}>
+        <div className="srv-main">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
             {!showSidebar && (
               <button className="btn btn-outline btn-sm" onClick={() => setShowSidebar(true)}>
@@ -636,6 +1045,7 @@ export default function RaniwalaSalaryReview({
         Hover a column name for what it means, or a coloured cell for what looks wrong. Red stops Finalize; amber is a warning; blue is a note.
         The downloaded sheet has exactly these columns and figures.
       </div>
+     </div>
     </Modal>
   );
 }

@@ -502,6 +502,35 @@ export async function fetchAttendanceRangeWithPunches(tenantId, fromDate, toDate
   return { data: all, error: null };
 }
 
+/**
+ * Every attendance correction of a date range (attendance_audit_log: HR's
+ * edits and employees' own regularizations), oldest day first, with the
+ * name of whoever made it as `changedByName`. Read-only — for the Payroll
+ * Checker (Raniwala's checker list, point 9). Paged past PostgREST's row cap.
+ */
+export async function fetchAttendanceCorrections(tenantId, from, to) {
+  const PAGE = 1000;
+  const out = [];
+  for (let start = 0; ; start += PAGE) {
+    const { data, error } = await supabase
+      .from('attendance_audit_log')
+      .select('id, profile_id, changed_by, date, action, old_status, new_status, old_hours, new_hours, reason, created_at, changed_by_profile:profile_directory!attendance_audit_log_changed_by_fkey(first_name, middle_name, last_name)')
+      .eq('tenant_id', tenantId)
+      .gte('date', from)
+      .lte('date', to)
+      .order('date', { ascending: true })
+      .order('created_at', { ascending: true })
+      .range(start, start + PAGE - 1);
+    if (error) return { data: out, error };
+    (data || []).forEach((r) => {
+      const p = r.changed_by_profile || {};
+      out.push({ ...r, changedByName: [p.first_name, p.middle_name, p.last_name].filter(Boolean).join(' ') });
+    });
+    if (!data || data.length < PAGE) break;
+  }
+  return { data: out, error: null };
+}
+
 /** Fetch audit log entries for a tenant, optionally filtered by date. */
 export async function fetchAttendanceAuditLog(tenantId, date) {
   let query = supabase

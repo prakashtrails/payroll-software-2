@@ -528,7 +528,7 @@ function NewKpi({ open, onClose, onCreated, hr }) {
             {['individual', 'department', ...(hr ? ['company'] : [])].map((l) => (<button type="button" key={l} onClick={() => setF({ ...f, level: l })} className={cx('rounded-xl border px-3 py-2 text-sm', f.level === l ? 'border-brand bg-brand-surface text-brand-text' : 'border-border text-fg-muted')}>{l === 'individual' ? 'A person' : l === 'department' ? 'A department' : 'The company'}</button>))}
           </div>
         </Field>
-        {f.level === 'individual' && <Field label="Person"><PeoplePicker value={f.owner} onChange={(v) => setF({ ...f, owner: v.slice(-1) })} max={1} placeholder="Someone in your team"/></Field>}
+        {f.level === 'individual' && <Field label="Person"><PeoplePicker value={f.owner} onChange={(v) => setF({ ...f, owner: v.slice(-1) })} max={1} placeholder={hr ? 'Any employee' : 'Someone in your team'}/></Field>}
         {f.level === 'department' && (<Field label="Department">
             <Select value={f.departmentId} onChange={(e) => setF({ ...f, departmentId: e.target.value })}>
               <option value="">Choose…</option>

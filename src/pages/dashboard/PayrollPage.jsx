@@ -5,9 +5,9 @@ import Modal from '@/components/Modal';
 import { showToast } from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
 import { useOutletView } from '@/context/OutletViewContext';
-import { fetchPayroll, processPayroll, processRaniwalaPayroll, revertPayroll, setPayrollReleased, fetchApprovedOvertimeForMonth, fetchPayrollGlEntries, buildBankFileRows } from '@/services/payrollService';
+import { fetchPayroll, processPayroll, processRaniwalaPayroll, revertPayroll, setPayrollReleased, fetchApprovedOvertimeForMonth, fetchPayrollGlEntries, buildBankFile } from '@/services/payrollService';
 import { fetchPartRuns, savePartRun, deletePartRun, updatePartRunLines } from '@/services/payrollPartService';
-import { listPayrollEmployees } from '@/services/employeeService';
+import { listPayrollEmployees, listEmployeesByIds } from '@/services/employeeService';
 import { listComponents } from '@/services/salaryService';
 import { listActiveAdvances } from '@/services/advanceService';
 import { fetchAllTenantAttendance, fetchTenantAttendanceInRange } from '@/services/attendanceService';
@@ -18,6 +18,8 @@ import { fetchPayrollSettings } from '@/services/payrollSettingsService';
 import { fetchPayrollMonthInputs, savePayrollMonthInputs, subscribePayrollMonthInputs } from '@/services/payrollMonthInputsService';
 import RaniwalaPayrollSection from '@/components/payroll/RaniwalaPayrollSection';
 import RaniwalaPayslip from '@/components/payroll/RaniwalaPayslip';
+import { raniwalaPayslipHtml } from '@/lib/raniwalaPayslipHtml';
+import { downloadPayslipPdf } from '@/lib/payslipPdfDownload';
 import RaniwalaSetupCheck, { raniwalaSetupGaps } from '@/components/payroll/RaniwalaSetupCheck';
 import { listEsslCodes } from '@/services/esslService';
 import { fetchApprovedCompOffLeavesForMonth, fetchApprovedLeavesForMonth, fetchLeaveSandwichDays } from '@/services/leaveService';
@@ -69,6 +71,10 @@ export default function RunPayrollPage() {
   const [payrollMonth, setPayrollMonth]                     = useState(new Date().getMonth());
   const [payrollYear,  setPayrollYear]                      = useState(new Date().getFullYear());
   const [employees,    setEmployees]                        = useState([]);
+  // Raniwala: employees with a processed slip this month who are not in the
+  // month's list (set Inactive by hand, no attendance in the month). Only for
+  // their slip's CTC and the inactive employees' payslip downloads.
+  const [slipEmployees, setSlipEmployees]                   = useState([]);
   const [components,   setComponents]                       = useState([]);
   const [advances,     setAdvances]                         = useState([]);
   const [processedCompliance,    setProcessedCompliance]    = useState(null);
@@ -123,6 +129,19 @@ export default function RunPayrollPage() {
   // reload after Finalize / Reopen (the section unmounts while loading).
   const [sheetReviewOpen, setSheetReviewOpen]   = useState(false);
   const [finalizing, setFinalizing]             = useState(false);
+  // One source of truth for Run Payroll and the Salary Sheet review: both are
+  // built from this page's state. A quiet reload (no spinner, nothing
+  // unmounted) reads the database again when the review opens, when the tab
+  // comes back into view, or on the review's Refresh. When it last read, and
+  // whether one is running now.
+  const [loadedAt, setLoadedAt]                 = useState(null);
+  const [refreshing, setRefreshing]             = useState(false);
+  // Only the latest load is applied (month switches, overlapping refreshes).
+  const loadSeq     = useRef(0);
+  // Employees whose paid days / late days / OT hours HR typed while a load
+  // was reading: their figure on screen is newer than what it read.
+  const typedDuringLoad = useRef(new Set());
+  const busyRef     = useRef(false);
   const raniwala = isRaniwalaTenant(tenant);
   const split = useMemo(() => (raniwala ? raniwalaSplitFor(payrollYear, payrollMonth) : null), [raniwala, payrollYear, payrollMonth]);
 
@@ -173,6 +192,7 @@ export default function RunPayrollPage() {
     if (isManager || !tenant) return;
     pendingKey.current = { tenantId: tenant.id, month: payrollMonth, year: payrollYear };
     pendingInputs.current[profileId] = { ...pendingInputs.current[profileId], [field]: value };
+    typedDuringLoad.current.add(String(profileId));
     setUnsavedIds(unsavedKeys(pendingInputs.current));
     setInputsStatus('unsaved');
     clearTimeout(saveTimer.current);
@@ -207,12 +227,19 @@ export default function RunPayrollPage() {
     queueInput(id, 'paid_days', null);
   };
 
-  const fetchData = useCallback(async () => {
+  // `quiet`: reload in place — no spinner, the tables (and an open Salary
+  // Sheet review with its filters) stay on screen, and what HR has on screen
+  // but the database does not have yet is kept: a part run's PF ticks / days
+  // and any figure typed while it read.
+  const fetchData = useCallback(async ({ quiet = false } = {}) => {
     // Raniwala's paid days need each employee's outlet (weekly off, holidays).
     if (!tenant || !outletsReady) return;
+    const seq = ++loadSeq.current;
+    typedDuringLoad.current = new Set();
     // Anything HR just typed is saved first, so the reload reads it back.
     await flushInputs();
-    setLoading(true);
+    if (seq !== loadSeq.current) return;
+    if (quiet) setRefreshing(true); else setLoading(true);
     try {
       const none = Promise.resolve({ data: [] });
       const monthKey = `${payrollYear}-${String(payrollMonth + 1).padStart(2, '0')}`;
@@ -246,6 +273,21 @@ export default function RunPayrollPage() {
         fetchPayrollMonthInputs(tenant.id, payrollMonth, payrollYear),
         raniwala ? listMonthlyIncentives(tenant.id) : none,
       ]);
+      // A newer load (another month, a later refresh) started meanwhile: its figures win.
+      if (seq !== loadSeq.current) return;
+      // Raniwala: profiles behind processed slips that the month's list does
+      // not have (see slipEmployees), with the month's CTC.
+      const knownIds = new Set((empsRes.data || []).map((e) => e.id));
+      const missingIds = raniwala
+        ? [...new Set((payCompRes.data?.payslips || []).map((s) => s.profile_id))].filter((id) => id && !knownIds.has(id))
+        : [];
+      const slipEmpsRes = missingIds.length
+        ? await listEmployeesByIds(tenant.id, missingIds).then((res) => withSalariesAsOf(tenant, res, dateStr(new Date(payrollYear, payrollMonth + 1, 0))))
+        : { data: [] };
+      if (seq !== loadSeq.current) return;
+      if (slipEmpsRes.error) showToast('Could not load some inactive employees: ' + slipEmpsRes.error.message, 'warning');
+      setSlipEmployees(scopedToOutlet(slipEmpsRes.data || [], outletProfileIds, 'id')
+        .map((e) => (e.status && e.status !== 'Active' ? { ...e, inactive: true } : e)));
       // Raniwala: the HR logins are not paid — never in the run or the sheet.
       const emps = scopedToOutlet(empsRes.data, outletProfileIds, 'id').filter((e) => !(raniwala && isRaniwalaNonPayrollLogin(e)));
       setEmployees(emps);
@@ -263,9 +305,12 @@ export default function RunPayrollPage() {
       setIncentives((incentivesRes.data || []).filter((i) => incentiveActiveIn(i, payrollYear, payrollMonth)));
       setPayrollSettings(raniwala ? settingsRes.data || {} : {});
       setPartRuns(splitParts ? partRunsRes.data || {} : {});
-      setPartPfEdits({});
       if (partRunsRes.error) showToast('Could not load the part runs: ' + partRunsRes.error.message, 'error');
-      setPartPf(splitParts ? Object.fromEntries(splitParts.map((p) => [p.part, loadPartPf(tenant.id, payrollYear, payrollMonth, p.part)])) : {});
+      // PF ticks changed on a run part and not saved yet stay through a quiet reload.
+      if (!quiet) {
+        setPartPfEdits({});
+        setPartPf(splitParts ? Object.fromEntries(splitParts.map((p) => [p.part, loadPartPf(tenant.id, payrollYear, payrollMonth, p.part)])) : {});
+      }
 
       // Paid days come from these rows: a partial load would quietly underpay.
       if (attRes.error || edgeBeforeRes.error || edgeAfterRes.error) showToast('Attendance did not load completely — reload the page before processing payroll', 'error');
@@ -346,23 +391,68 @@ export default function RunPayrollPage() {
       setAutoPaidDays(overrides);
       if (inputsRes.error) showToast('Could not load the saved payroll figures: ' + inputsRes.error.message, 'error');
       const saved = inputsRes.data || { paidDays: {}, lateDays: {}, otHours: {} };
-      setHrPaidDays(saved.paidDays);
-      setPartDayOverrides(partOverrides);
+      // A quiet reload that failed to read HR's figures never wipes them off the screen.
+      const savedOk = !inputsRes.error;
+      // Quiet reload: what was read, except the employees HR typed for while
+      // it read (or whose figure is still waiting to save) — their figure on
+      // screen stays. A full load (tables not on screen) takes what was read.
+      const keep = quiet ? new Set([...typedDuringLoad.current, ...Object.keys(pendingInputs.current)]) : new Set();
+      const withTyped = (read) => (prev) => {
+        if (!savedOk && quiet) return prev;
+        const next = { ...read };
+        keep.forEach((id) => { if (id in prev) next[id] = prev[id]; else delete next[id]; });
+        return next;
+      };
+      setHrPaidDays(withTyped(saved.paidDays || {}));
+      // A part's days can be typed on screen (not saved): kept through a quiet reload.
+      if (!quiet) setPartDayOverrides(partOverrides);
       setDaysSoFar(running ? counted : null);
       setPresentDays(present);
       setLateCounts(lates);
       // Only the late days HR typed (saved in the database) count.
       if (raniwala) forgetLateDays(tenant.id, payrollYear, payrollMonth);
-      setLateDays(raniwala && !splitParts ? { ...saved.lateDays } : {});
-      setHrOtHours(raniwala && !splitParts ? { ...(saved.otHours || {}) } : {});
+      setLateDays(raniwala && !splitParts ? withTyped(saved.lateDays || {}) : {});
+      setHrOtHours(raniwala && !splitParts ? withTyped(saved.otHours || {}) : {});
+      setLoadedAt(new Date());
     } catch (err) {
       console.error(err);
+      if (quiet) showToast('Could not refresh the payroll figures: ' + (err?.message || 'network error'), 'error');
     } finally {
-      setLoading(false);
+      // Only the load still current ends the spinner (a newer one owns it).
+      if (seq === loadSeq.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [tenant, raniwala, payrollMonth, payrollYear, outletProfileIds, outlets, outletsReady, flushInputs]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // Quiet reload, unless payroll is being processed / finalized or the page
+  // is still on its first load. Lets the screen catch up with changes made
+  // elsewhere: attendance corrected, a bank account fixed on Employees, an
+  // arrear added, the month processed in another tab.
+  busyRef.current = loading || processingComp || processingNonComp || finalizing || partBusy;
+  const lastQuietAt = useRef(0);
+  const refreshQuietly = useCallback((minGapMs = 0) => {
+    if (busyRef.current) return;
+    if (minGapMs && Date.now() - lastQuietAt.current < minGapMs) return;
+    lastQuietAt.current = Date.now();
+    fetchData({ quiet: true });
+  }, [fetchData]);
+
+  // Back on this tab after working elsewhere: read again (at most every 20 s).
+  useEffect(() => {
+    const onShow = () => { if (document.visibilityState === 'visible') refreshQuietly(20000); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => document.removeEventListener('visibilitychange', onShow);
+  }, [refreshQuietly]);
+
+  // Opening the Salary Sheet review reads the latest saved figures first.
+  const openSheetReview = (open) => {
+    setSheetReviewOpen(open);
+    if (open) refreshQuietly();
+  };
 
   // Live (20261103_2): paid days / late days / OT hours HR saves elsewhere —
   // the Low Attendance page, or Run Payroll in another tab — show here at
@@ -387,8 +477,11 @@ export default function RunPayrollPage() {
     });
   }, [tenant?.id, payrollMonth, payrollYear, raniwala, split]);
 
+  // Everyone a slip of this month can belong to: the month's employees plus
+  // the slip-only inactive ones (slipEmployees).
+  const slipStaff = useMemo(() => (slipEmployees.length ? [...employees, ...slipEmployees] : employees), [employees, slipEmployees]);
   // The slip's employee as of the payroll month: its CTC and the month's increment.
-  const detailEmp = detailSlip ? employees.find((x) => x.id === detailSlip.profile_id) : null;
+  const detailEmp = detailSlip ? slipStaff.find((x) => x.id === detailSlip.profile_id) : null;
 
   // A Raniwala slip shows the leave balance on the month's last day.
   useEffect(() => {
@@ -397,6 +490,31 @@ export default function RunPayrollPage() {
     fetchLeaveBalancesAsOf(tenant.id, monthEndDate(payrollYear, payrollMonth), [detailSlip.profile_id])
       .then(({ data }) => setDetailLeave(data[detailSlip.profile_id] || null));
   }, [detailSlip, tenant?.id, payrollYear, payrollMonth]);
+
+  // Raniwala (12 Dec 2026): an inactive employee's processed slip for this
+  // month (any month: Sept, Oct and on) saved as a one-page PDF from Run Payroll — the same page, CTC,
+  // increment and month-end leave balance as the "View payslip" modal.
+  const downloadSlip = async (slip) => {
+    try {
+      const breakdown = parseBreakdown(slip);
+      if (!breakdown.raniwala) throw new Error('not a Raniwala payslip');
+      const emp = slipStaff.find((x) => x.id === slip.profile_id);
+      const { data: leaves } = await fetchLeaveBalancesAsOf(tenant.id, monthEndDate(payrollYear, payrollMonth), [slip.profile_id]);
+      const monthText = monthLabel(payrollMonth, payrollYear);
+      const html = raniwalaPayslipHtml({
+        slip, breakdown,
+        ctc: raniwalaShownCtc(emp?.slip_ctc ?? emp?.salary_ctc, breakdown.raniwala, payrollYear, payrollMonth),
+        increment: raniwalaFallbackIncrement(emp, payrollYear, payrollMonth),
+        leave: leaves?.[slip.profile_id] || null,
+        monthText, assetBase: window.location.origin,
+      });
+      const code = breakdown.raniwala.empCode ? `${breakdown.raniwala.empCode}_` : '';
+      await downloadPayslipPdf(html, `Payslip_${code}${slip.emp_name || 'Employee'}_${monthText}`);
+      showToast('Payslip downloaded', 'success');
+    } catch (err) {
+      showToast('Could not download the payslip: ' + (err?.message || 'please try again'), 'error');
+    }
+  };
 
   // Raniwala's details modal adds arrears and advances while HR is still
   // working on the run. These reload just that list — a full fetchData would
@@ -499,16 +617,18 @@ export default function RunPayrollPage() {
       // Opt-in per employee ("Apply overtime"), each day slabbed on its own —
       // see raniwalaPayableOtHours. On their weekly off every hour counts.
       // HR's OT hours for the month, where set, replace the worked-out ones.
-      const otHours = hrOtHours[emp.id] ?? (emp.overtime_applicable
+      const attOtHours = emp.overtime_applicable
         ? (attByProfile[emp.id] || []).reduce((sum, a) => sum + raniwalaPayableOtHours(a.total_hours, isWeeklyOffDate(a.date, tenant, outletById[emp.outlet_id], emp), a.half_leave_work, a.after_shift_hours), 0)
-        : 0);
+        : 0;
+      const otHours = hrOtHours[emp.id] ?? attOtHours;
       const otBase = emp.actual_gross || emp.ctc || 0;
       const otPay = calcRaniwalaOtPay(otBase, workDays, otHours);
       // Factory (from Oct 2026): OT is on its own OT sheet, never in the
       // monthly pay — `ot` carries it for that sheet.
       const otOnSheet = !split && factoryOtSeparate(payrollYear, payrollMonth)
         && isRaniwalaFactoryOutlet(outletById[emp.outlet_id]?.name);
-      const ot = otOnSheet ? { hours: otHours, pay: otPay, base: otBase } : null;
+      // attHours / hrSet: what attendance gives and whether HR set the hours (Payroll Checker).
+      const ot = otOnSheet ? { hours: otHours, pay: otPay, base: otBase, attHours: attOtHours, hrSet: hrOtHours[emp.id] != null } : null;
       const inputs = {
         gross: (anyRun ? runGross(emp.id) : null) ?? (emp.ctc || 0),
         paidDays: workDayOverrides[emp.id] ?? workDays,
@@ -856,18 +976,57 @@ export default function RunPayrollPage() {
     showToast('GL journal exported', 'success');
   };
 
-  /** Generic NEFT/RTGS-style bank payout file — adjust columns to your bank's exact bulk-upload layout before real use. */
+  /**
+   * Generic NEFT/RTGS-style bank payout file — adjust columns to your bank's
+   * exact bulk-upload layout before real use. Raniwala's payroll checker list
+   * (Dec 2026): the Bank Payout sheet has only the employees who can be paid;
+   * "Not in this file" lists the rest with the reason, and "Control" has the
+   * count, the total and the version for the checker to tick against.
+   */
   const exportBankFile = (group) => {
     const processed = group === 'Compliance' ? processedCompliance : processedNonCompliance;
     if (!processed?.payslips?.length) return showToast('Process payroll first', 'warning');
     const employeesById = Object.fromEntries(employees.map((e) => [e.id, e]));
-    const rows = buildBankFileRows(processed.payslips, employeesById, `Salary ${monthLabel(payrollMonth, payrollYear)}`);
-    const missing = rows.filter((r) => !r['Account Number']).length;
-    const ws = XLSX.utils.json_to_sheet(rows);
+    const monthText = monthLabel(payrollMonth, payrollYear);
+    const file = buildBankFile(processed.payslips, employeesById, `Salary ${monthText}`, { hdfcFirst: raniwala });
+    const onHold = employees.filter((e) => e.is_withheld && !processed.payslips.some((p) => p.profile_id === e.id));
+    const netTotal = processed.payslips.reduce((t, p) => t + (Number(p.net_pay) || 0), 0);
+    const now = new Date();
+    const status = processed.released_at ? 'Final — released to employees' : 'Processed — not released to employees yet';
+    const generated = now.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Bank Payout');
-    XLSX.writeFile(wb, `payroll_bankfile_${group.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${payrollYear}-${String(payrollMonth + 1).padStart(2, '0')}.xlsx`);
-    showToast(missing ? `Bank file exported — ${missing} employee(s) missing an account number` : 'Bank file exported', missing ? 'warning' : 'success');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(file.rows.length ? file.rows : [{ 'Employee Name': 'No one to pay' }]), 'Bank Payout');
+    const left = [
+      ...file.left.map((it) => ({ 'Emp code': it.code, 'Employee Name': it.name, 'Why not in the file': it.reason, 'Bank Name': it.bankName, 'Account Number': it.bankAcc, 'IFSC Code': it.ifsc, 'Net pay': it.net })),
+      ...onHold.map((e) => ({ 'Emp code': e.employee_id || '', 'Employee Name': fullName(e), 'Why not in the file': `Salary on hold${e.withheld_reason ? `: ${e.withheld_reason}` : ''}`, 'Bank Name': e.bank_name || '', 'Account Number': e.bank_acc || '', 'IFSC Code': e.ifsc_code || '', 'Net pay': '' })),
+    ];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(left.length ? left : [{ 'Employee Name': 'No one left out' }]), 'Not in this file');
+    const balances = Math.abs(file.total + file.leftTotal - netTotal) < 0.5 && file.count + file.left.length === processed.payslips.length;
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Bank file control', `${tenant?.company_name || ''} — ${group} — ${monthText}`],
+      ['Figures ID', `${file.figuresId} — must match the Checker Pack and the salary sheet`],
+      ['Payroll status', status],
+      ['Generated', `${generated} by ${fullName(profile) || profile?.email || ''}`],
+      [],
+      ['', 'Employees', 'Amount'],
+      ['In this bank file', file.count, file.total],
+      ['Left out (see Not in this file)', file.left.length, file.leftTotal],
+      ['Approved net pay (processed payslips)', processed.payslips.length, netTotal],
+      ['Bank file + left out = approved net pay', balances ? 'Matches' : 'DOES NOT MATCH', ''],
+      ['Salary on hold (no payslip this month)', onHold.length, ''],
+      [],
+      ['Checked by', ''],
+      ['Approved for bank upload by', ''],
+      ['Date', ''],
+    ]), 'Control');
+    const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+    XLSX.writeFile(wb, `payroll_bankfile_${group.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${payrollYear}-${String(payrollMonth + 1).padStart(2, '0')}_${processed.released_at ? 'final' : 'processed'}_${stamp}.xlsx`);
+    const leftOut = file.left.length + onHold.length;
+    showToast(
+      `Bank file exported — ${file.count} employees, ₹${Math.round(file.total).toLocaleString('en-IN')}${leftOut ? ` · ${leftOut} left out (see "Not in this file")` : ''}`,
+      leftOut || !balances ? 'warning' : 'success',
+    );
   };
 
   return (
@@ -921,7 +1080,7 @@ export default function RunPayrollPage() {
               monthDays={workDays}
               daysSoFar={daysSoFar}
               rows={raniwalaRows}
-              employees={employees}
+              employees={slipStaff}
               leavers={leaversInMonth}
               processed={processedCompliance}
               processing={processingComp}
@@ -947,6 +1106,7 @@ export default function RunPayrollPage() {
               onExportGL={() => exportGL('Compliance')}
               onExportBank={() => exportBankFile('Compliance')}
               onViewSlip={setDetailSlip}
+              onDownloadSlip={downloadSlip}
               split={split}
               partRuns={partRuns}
               partRows={partRows}
@@ -960,9 +1120,13 @@ export default function RunPayrollPage() {
               onDiscardPartPf={discardPartPfChanges}
               onRelease={toggleRelease}
               reviewOpen={sheetReviewOpen}
-              onReviewOpen={setSheetReviewOpen}
+              onReviewOpen={openSheetReview}
               onFinalize={finalizeSalarySheet}
               finalizing={finalizing}
+              loadedAt={loadedAt}
+              refreshing={refreshing}
+              onRefresh={() => refreshQuietly()}
+              onEmployeePatched={(id, patch) => setEmployees((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)))}
             />
           ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>

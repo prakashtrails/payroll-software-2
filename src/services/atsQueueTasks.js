@@ -2,6 +2,7 @@ import { atsQueue } from '@/lib/ats/screeningQueue';
 import { readResume } from '@/lib/ats/resumeTextBrowser';
 import { normalizeCriteria } from '@/lib/ats/atsEngine';
 import { addCandidate, uploadResume, RESUME_MAX_BYTES } from '@/services/hiringService';
+import { extractCandidateDetails, mergeDetails } from '@/lib/ats/candidateDetails';
 import {
   getScreeningTexts, readForScreening, rescoreScreening, screenCandidate, screenFromText,
 } from '@/services/atsService';
@@ -121,6 +122,8 @@ export function enqueueUpload({ tenantId, profileId, files, roles, source, useAi
               source,
               notes: d.notes?.trim() || (details ? `Added by HR with resume ${file.name}` : `Added by bulk resume upload (${file.name})`),
               resume_file_path: path,
+              // Name split, father's name, education… read from the resume (20261216_1); HR checks them in the Pipeline.
+              candidate_details: mergeDetails(d.candidate_details || {}, extractCandidateDetails(r.text, parsed)),
             });
             if (error || !referral) throw new Error(errText(error) || 'Could not add the candidate');
             update({ note: 'Scoring…' });

@@ -9,11 +9,13 @@ import AtsCriteriaModal from '@/components/ats/AtsCriteriaModal';
 import AtsReportModal from '@/components/ats/AtsReportModal';
 import AtsBulkUploadModal from '@/components/ats/AtsBulkUploadModal';
 import AtsRoleModal from '@/components/ats/AtsRoleModal';
-import AtsAddCandidateModal from '@/components/ats/AtsAddCandidateModal';
+import AddCandidateModal from '@/components/recruitment/AddCandidateModal';
+import ApproveCandidateModal from '@/components/recruitment/ApproveCandidateModal';
 import {
-  listJobPostings, listAllReferrals, advanceReferralStage, getResumeUrl, uploadResume, addCandidate,
+  listJobPostings, listAllReferrals, advanceReferralStage, getResumeUrl, uploadResume, addCandidate, saveHrRanks,
   TERMINAL_STAGES, RESUME_ACCEPT, RESUME_MAX_BYTES,
 } from '@/services/hiringService';
+import { hrOrder, moveRank, canApprove } from '@/lib/recruitmentFlow';
 import {
   getJobCriteria, saveJobCriteria, listScreenings, getScreeningTexts, screenCandidate, listAllJobCriteria,
   screeningNeeds, attachResume,
@@ -48,6 +50,8 @@ export default function AtsScreeningPage() {
   const { isEnabled } = useFeatures();
   const aiOn = isEnabled('ats_ai');
   const canCreateRole = profile?.role === 'admin';
+  // Approve makes a joiner link, which only HR logins (admin — HR and HR Support) can create.
+  const canApproveHere = (profile?.role === 'admin' || profile?.role === 'superadmin') && isEnabled('joining_forms');
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
@@ -74,6 +78,7 @@ export default function AtsScreeningPage() {
   const [rejectIds, setRejectIds] = useState(null);
   const [rejectReason, setRejectReason] = useState(DEFAULT_REJECT);
   const [busy, setBusy] = useState(false);
+  const [approving, setApproving] = useState([]); // [{ referral, job }]
 
   const screeningsRef = useRef({});
   const jobIdRef = useRef(jobId);
@@ -202,6 +207,14 @@ export default function AtsScreeningPage() {
   };
 
   // ── Rows ─────────────────────────────────────────────────────────────
+  // Ranked by score; "Not a match" and unread files go below everyone who could still be hired.
+  const byScore = (a, b) => {
+    const ra = SORT_RANK[a.state] ?? 9;
+    const rb = SORT_RANK[b.state] ?? 9;
+    if ((ra >= 4) !== (rb >= 4)) return ra - rb;
+    return (b.score ?? -1) - (a.score ?? -1) || ra - rb || new Date(b.r.created_at) - new Date(a.r.created_at);
+  };
+  const rankOf = (x) => x.r.hr_rank;
   const rows = useMemo(() => jobCandidates.map((r) => {
     const s = screenings[r.id];
     const state = !r.resume_file_path ? 'no_resume' : !s || s.resume_path !== r.resume_file_path ? 'pending' : s.verdict;
@@ -226,12 +239,10 @@ export default function AtsScreeningPage() {
     .sort((a, b) => {
       if (filters.sort === 'newest') return new Date(b.r.created_at) - new Date(a.r.created_at);
       if (filters.sort === 'experience') return (b.s?.parsed?.experience?.years ?? -1) - (a.s?.parsed?.experience?.years ?? -1);
-      const ra = SORT_RANK[a.state] ?? 9;
-      const rb = SORT_RANK[b.state] ?? 9;
-      // Ranked by score; "Not a match" and unread files go below everyone who could still be hired.
-      if ((ra >= 4) !== (rb >= 4)) return ra - rb;
-      return (b.score ?? -1) - (a.score ?? -1) || ra - rb || new Date(b.r.created_at) - new Date(a.r.created_at);
+      return byScore(a, b);
     });
+  // HR's own order (referrals.hr_rank): her ranked candidates first, the rest after in score order.
+  if (filters.sort === 'hr') visible.splice(0, visible.length, ...hrOrder(visible, rankOf));
 
   // ── Actions ──────────────────────────────────────────────────────────
   const handleSaveCriteria = async (next) => {
@@ -306,6 +317,34 @@ export default function AtsScreeningPage() {
     setSelected(new Set());
     showToast(`${ok} candidate${ok === 1 ? '' : 's'} rejected`, ok ? 'success' : 'error');
     await loadCandidates();
+  };
+
+  /**
+   * HR moves a candidate one place up / down (next to the neighbour she sees,
+   * filters or not) or to the top. The whole job's order gets ranks, so the
+   * order is kept for both HR logins.
+   */
+  const moveCandidate = async (r, dir) => {
+    const i = visible.findIndex((x) => x.r.id === r.id);
+    const full = hrOrder([...rows].sort(byScore), rankOf);
+    const neighbour = dir === 'top' ? full[0] : visible[i + (dir === 'up' ? -1 : 1)];
+    if (!neighbour || neighbour.r.id === r.id) return;
+    const to = full.findIndex((x) => x.r.id === neighbour.r.id) + 1;
+    const updates = moveRank(full, r.id, { to }, (x) => x.r.id, rankOf);
+    if (!updates.length) return;
+    const ranks = new Map(updates.map((u) => [u.id, u.hr_rank]));
+    setCandidates((list) => list.map((c) => (ranks.has(c.id) ? { ...c, hr_rank: ranks.get(c.id) } : c)));
+    const { error } = await saveHrRanks(updates);
+    if (error) {
+      showToast(`Could not save the order: ${error.message}`, 'error');
+      loadCandidates();
+    }
+  };
+
+  const approve = (ids) => {
+    const targets = jobCandidates.filter((r) => ids.includes(r.id) && canApprove(r).ok);
+    if (!targets.length) return showToast('None of these can be approved (rejected, or a joiner link was already sent)', 'error');
+    setApproving(targets.map((r) => ({ referral: r, job })));
   };
 
   const startAttach = (r) => { attachTarget.current = r; attachInput.current?.click(); };
@@ -501,6 +540,7 @@ export default function AtsScreeningPage() {
                   </select>
                   <select className="form-select" value={filters.sort} onChange={(e) => setFilters({ ...filters, sort: e.target.value })}>
                     <option value="score">Best match first</option>
+                    <option value="hr">HR&apos;s order (rank by hand)</option>
                     <option value="experience">Most experience first</option>
                     <option value="newest">Newest first</option>
                   </select>
@@ -512,6 +552,7 @@ export default function AtsScreeningPage() {
                       <>
                         <strong>{selectedIds.length} selected</strong>
                         <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => shortlist(selectedIds)}><i className="fas fa-check" style={{ marginRight: 4 }} />Shortlist</button>
+                        {canApproveHere && <button className="btn btn-success btn-sm" disabled={busy} onClick={() => approve(selectedIds)}><i className="fas fa-user-check" style={{ marginRight: 4 }} />Approve → joiner link</button>}
                         <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger)' }} disabled={busy} onClick={() => { setRejectReason(DEFAULT_REJECT); setRejectIds(selectedIds); }}>Reject</button>
                         <button className="ats-link" onClick={() => setSelected(new Set())}>Clear</button>
                       </>
@@ -555,7 +596,15 @@ export default function AtsScreeningPage() {
                           return (
                             <tr key={r.id}>
                               <td><input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.candidate_name}`} /></td>
-                              <td className="ats-rank">{filters.sort === 'score' && score !== null ? i + 1 : ''}</td>
+                              <td className="ats-rank">
+                                {filters.sort === 'hr' ? (
+                                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                                    <button type="button" className="ats-link" title="Move up" disabled={i === 0} onClick={() => moveCandidate(r, 'up')} aria-label={`Move ${r.candidate_name} up`}><i className="fas fa-chevron-up" /></button>
+                                    <span title={r.hr_rank ? 'Your rank' : 'Not ranked yet — in score order'} style={{ fontWeight: r.hr_rank ? 700 : 400 }}>{i + 1}</span>
+                                    <button type="button" className="ats-link" title="Move down" disabled={i === visible.length - 1} onClick={() => moveCandidate(r, 'down')} aria-label={`Move ${r.candidate_name} down`}><i className="fas fa-chevron-down" /></button>
+                                  </div>
+                                ) : filters.sort === 'score' && score !== null ? i + 1 : ''}
+                              </td>
                               <td>
                                 <button type="button" className="ats-link" style={{ fontSize: 13, color: 'var(--text)' }} onClick={() => setReportFor(r.id)}>{r.candidate_name}</button>
                                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{[r.candidate_email, r.candidate_phone].filter(Boolean).join(' · ') || '—'}</div>
@@ -580,7 +629,10 @@ export default function AtsScreeningPage() {
                               </td>
                               <td style={{ fontSize: 12 }}>{years !== null && years !== undefined ? `${years} yrs` : <span className="ats-muted">—</span>}</td>
                               <td style={{ fontSize: 12 }}>{s?.parsed?.education?.level || <span className="ats-muted">—</span>}</td>
-                              <td><span className={`badge ${r.stage === 'Rejected' ? 'badge-danger' : r.stage === 'Applied' ? 'badge-secondary' : 'badge-info'}`} style={{ fontSize: 10 }}>{r.stage}</span></td>
+                              <td>
+                                <span className={`badge ${r.stage === 'Rejected' ? 'badge-danger' : r.stage === 'Applied' ? 'badge-secondary' : 'badge-info'}`} style={{ fontSize: 10 }}>{r.stage}</span>
+                                {r.joining_invite_id && <div><span className="badge badge-success" style={{ fontSize: 10, marginTop: 2 }} title="Approved — joiner link sent">Joiner link</span></div>}
+                              </td>
                               <td style={{ whiteSpace: 'nowrap' }}>
                                 {state === 'no_resume' ? (
                                   <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => startAttach(r)}><i className="fas fa-paperclip" style={{ marginRight: 4 }} />Attach</button>
@@ -589,6 +641,12 @@ export default function AtsScreeningPage() {
                                 )}
                                 {r.stage === 'Applied' && state !== 'no_resume' && (
                                   <button className="btn btn-outline btn-sm" style={{ marginLeft: 6 }} disabled={busy} title="Shortlist" onClick={() => shortlist([r.id])}><i className="fas fa-check" /></button>
+                                )}
+                                {canApproveHere && canApprove(r).ok && (
+                                  <button className="btn btn-outline btn-sm" style={{ marginLeft: 6, color: 'var(--success)' }} disabled={busy} title="Approve — create the joiner link" onClick={() => approve([r.id])}><i className="fas fa-user-check" /></button>
+                                )}
+                                {!TERMINAL_STAGES.includes(r.stage) && (
+                                  <button className="btn btn-outline btn-sm" style={{ marginLeft: 6, color: 'var(--danger)' }} disabled={busy} title="Reject" onClick={() => { setRejectReason(DEFAULT_REJECT); setRejectIds([r.id]); }}><i className="fas fa-times" /></button>
                                 )}
                               </td>
                             </tr>
@@ -618,6 +676,7 @@ export default function AtsScreeningPage() {
         onOpenResume={() => report && openResume(report.r.resume_file_path)}
         onRescreen={() => report && rescreenOne(report.r)}
         onShortlist={() => report && shortlist([report.r.id])}
+        onApprove={canApproveHere && report && canApprove(report.r).ok ? () => { closeReport(); approve([report.r.id]); } : null}
         onReject={() => { if (report) { setRejectReason(DEFAULT_REJECT); setRejectIds([report.r.id]); } }}
         onOpenPipeline={() => report && navigate(`/recruitment-pipeline?candidate=${report.r.id}`)}
         otherRoles={otherRoles} onAddToRole={addToRole} />
@@ -626,17 +685,20 @@ export default function AtsScreeningPage() {
         job={job} jobs={jobs} candidates={candidates} useAi={aiOn}
         criteriaByJob={{ ...allCriteria, ...(job && criteriaSet ? { [job.id]: criteria } : {}) }} />
 
-      <AtsAddCandidateModal show={showAdd} onClose={() => setShowAdd(false)} tenantId={tenant?.id} profileId={profile?.id}
-        job={job} jobs={jobs} candidates={candidates} useAi={aiOn}
-        criteriaByJob={{ ...allCriteria, ...(job && criteriaSet ? { [job.id]: criteria } : {}) }}
-        onSetCriteria={(id) => { setShowAdd(false); if (id !== jobId) chooseJob(id); setTimeout(() => setShowCriteria(true), 300); }}
-        onOpenReport={(forJob, referralId) => {
-          // Same as the Pipeline's deep link: the report opens once the new candidate has loaded.
+      <AddCandidateModal show={showAdd} onClose={() => setShowAdd(false)} tenantId={tenant?.id} profileId={profile?.id}
+        jobs={jobs} candidates={candidates} defaultJobId={jobId} useAi={aiOn}
+        onAdded={({ referral, screening, job: forJob }) => {
+          // The new candidate's report opens once they have loaded (same as the Pipeline's deep link).
           setShowAdd(false);
-          setJobId(forJob);
-          setParams({ job: forJob, candidate: referralId }, { replace: true });
+          if (screening && forJob.id === jobIdRef.current) setScreenings((m) => ({ ...m, [referral.id]: screening }));
+          if (forJob.id !== jobIdRef.current) setJobId(forJob.id);
+          setParams({ job: forJob.id, candidate: referral.id }, { replace: true });
           loadCandidates();
         }} />
+
+      <ApproveCandidateModal targets={approving} tenant={tenant} profile={profile}
+        onClose={() => setApproving([])}
+        onDone={() => { setSelected(new Set()); loadCandidates(); }} />
 
       <AtsRoleModal show={showRole} onClose={() => setShowRole(false)} tenantId={tenant?.id} profileId={profile?.id} onCreated={onRoleCreated} />
 

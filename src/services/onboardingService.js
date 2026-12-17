@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import { notifyProfiles } from './notificationService';
+import { RECRUITMENT_CHECKLIST_DEFAULTS, taskDueDate } from '@/lib/recruitmentSop';
 
 // ── Checklist library ───────────────────────────────────────────────────────
 export async function listChecklistItems(tenantId) {
@@ -21,7 +22,7 @@ export async function deleteChecklistItem(id) {
 export async function listProcesses(tenantId) {
   const { data, error } = await supabase
     .from('onboarding_processes')
-    .select('*, profile:profile_directory!onboarding_processes_profile_id_fkey(first_name, middle_name, last_name, department), tasks:onboarding_process_tasks(id, title, category, status)')
+    .select('*, profile:profile_directory!onboarding_processes_profile_id_fkey(first_name, middle_name, last_name, department), tasks:onboarding_process_tasks(id, title, category, status, due_date, sort_order)')
     .eq('tenant_id', tenantId)
     .order('created_at', { ascending: false });
   return { data: data || [], error };
@@ -39,11 +40,18 @@ export async function fetchMyProcess(profileId) {
   return { data: data || null, error };
 }
 
-/** Starts a new onboarding process for a hire, copying the current checklist library into editable tasks. */
+/**
+ * Starts a new onboarding process for a hire, copying the current checklist
+ * library into editable tasks. With a Date of Joining (payload.join_date) the
+ * process starts on it, and each task gets the SOP's due date for its
+ * category (IT/Admin 3 days before, pre-joining the day before, ...).
+ */
 export async function startProcess(tenantId, profileId, payload, createdBy) {
+  const joinDate = payload.join_date || null;
   const { data: process, error } = await supabase.from('onboarding_processes').insert([{
     tenant_id: tenantId, profile_id: profileId, target_date: payload.target_date || null, notes: payload.notes || '',
     referral_id: payload.referral_id || null, created_by: createdBy,
+    ...(joinDate ? { start_date: joinDate } : {}),
   }]).select('id').single();
   if (error) return { error };
 
@@ -52,6 +60,7 @@ export async function startProcess(tenantId, profileId, payload, createdBy) {
     const rows = items.map((item) => ({
       tenant_id: tenantId, process_id: process.id, title: item.title, description: item.description,
       category: item.category, sort_order: item.sort_order, assigned_to: profileId,
+      due_date: taskDueDate(item.category, joinDate),
     }));
     const { error: tasksError } = await supabase.from('onboarding_process_tasks').insert(rows);
     if (tasksError) return { error: tasksError };
@@ -137,34 +146,11 @@ export async function markKraReceived(processId) {
 }
 
 // ── Recruitment checklist seed ──────────────────────────────────────────────
-
-const RECRUITMENT_CHECKLIST_DEFAULTS = [
-  { title: 'Laptop/Desktop assigned', description: "IT allocates the joiner's laptop or desktop.", category: 'IT Setup', sort_order: 10 },
-  { title: 'Company email created', description: 'Official email ID created for the new joiner.', category: 'IT Setup', sort_order: 20 },
-  { title: 'Phone/extension provisioned', description: 'Mobile phone or extension allocated, if applicable.', category: 'IT Setup', sort_order: 30 },
-  { title: 'Required software installed', description: 'Required software installed and system access granted.', category: 'IT Setup', sort_order: 40 },
-  { title: 'Desk/workstation assigned', description: 'Workstation/seating arrangement confirmed.', category: 'Admin Setup', sort_order: 10 },
-  { title: 'Stationery kit issued', description: 'Stationery requirements fulfilled.', category: 'Admin Setup', sort_order: 20 },
-  { title: 'Access card/biometric enrolled', description: 'Department-specific access requirements set up.', category: 'Admin Setup', sort_order: 30 },
-  { title: 'Joining Form signed', description: 'Joining Form signed and filed.', category: 'Documents', sort_order: 10 },
-  { title: 'Offer Letter signed', description: 'Offer Letter signed and filed.', category: 'Documents', sort_order: 20 },
-  { title: 'Appointment Letter signed', description: 'Appointment Letter signed and filed.', category: 'Documents', sort_order: 30 },
-  { title: 'NDA signed', description: 'Non-Disclosure Agreement signed and filed.', category: 'Documents', sort_order: 40 },
-  { title: 'PF Form submitted', description: 'PF Form completed, if applicable.', category: 'Documents', sort_order: 50 },
-  { title: 'ESIC Form submitted', description: 'ESIC Form completed, if applicable.', category: 'Documents', sort_order: 60 },
-  { title: 'Induction PPT delivered', description: 'Company induction presentation walked through.', category: 'Induction', sort_order: 10 },
-  { title: 'Company policies shared', description: 'Policies, code of conduct, org structure and culture covered.', category: 'Induction', sort_order: 20 },
-  { title: 'Employee handbook shared', description: 'Employee Handbook and Policy Manual shared.', category: 'Induction', sort_order: 30 },
-  { title: 'KRA handed over', description: 'Approved KRAs handed over to the new joiner.', category: 'Induction', sort_order: 40 },
-  { title: 'Buddy introduced', description: 'Buddy assigned and introduced for the first 15 days.', category: 'Buddy', sort_order: 10 },
-  { title: 'First-week check-in completed', description: 'Buddy check-in during the first week of joining.', category: 'Buddy', sort_order: 20 },
-  { title: 'Factory visit scheduled', description: 'Factory HR schedules a factory walkthrough for applicable joiners.', category: 'Factory Visit', sort_order: 10 },
-  { title: 'Production orientation completed', description: 'Manufacturing process, safety guidelines, and quality standards covered.', category: 'Factory Visit', sort_order: 20 },
-];
+// The defaults live in lib/recruitmentSop.js (RECRUITMENT_CHECKLIST_DEFAULTS).
 
 /**
  * Seeds a tenant's onboarding checklist library with joining-formality
- * items straight out of Raniwala's recruitment SOP (steps 9, 12-16). Same
+ * items straight out of Raniwala's recruitment SOP (steps 10-17). Same
  * upsert-with-ignoreDuplicates shape as tenantService.initializeMajorHolidays,
  * relying on the (tenant_id, title) unique constraint added alongside this
  * feature — safe to call on a tenant that already has some/all of these.

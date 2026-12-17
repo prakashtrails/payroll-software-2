@@ -87,7 +87,7 @@ function OtherRoles({ otherRoles, onAddToRole, busy }) {
 }
 
 /** Why a candidate scored what they did: every part of the score with the words from the resume behind it. */
-export default function AtsReportModal({ show, onClose, referral, screening, criteria, onOpenResume, onRescreen, onShortlist, onReject, onOpenPipeline, busy, otherRoles, onAddToRole }) {
+export default function AtsReportModal({ show, onClose, referral, screening, criteria, onOpenResume, onRescreen, onShortlist, onReject, onApprove, onOpenPipeline, busy, otherRoles, onAddToRole }) {
   const [text, setText] = useState(null);
   const [showText, setShowText] = useState(false);
 
@@ -116,6 +116,8 @@ export default function AtsReportModal({ show, onClose, referral, screening, cri
         {onOpenPipeline && <button className="btn btn-outline" onClick={onOpenPipeline}>Open in Pipeline</button>}
         {!isTerminal && <button className="btn btn-outline" style={{ color: 'var(--danger)' }} disabled={busy} onClick={onReject}>Reject</button>}
         {referral.stage === 'Applied' && <button className="btn btn-primary" disabled={busy} onClick={onShortlist}><i className="fas fa-check" style={{ marginRight: 6 }} />Shortlist</button>}
+        {onApprove && <button className="btn btn-success" disabled={busy} onClick={onApprove} title="Approve — create the joiner link"><i className="fas fa-user-check" style={{ marginRight: 6 }} />Approve</button>}
+        {referral.joining_invite_id && <span className="badge badge-success" style={{ alignSelf: 'center' }}>Approved — joiner link sent</span>}
       </>}
     >
       <div className="ats-report-head">

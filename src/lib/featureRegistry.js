@@ -59,7 +59,7 @@ export const FEATURE_REGISTRY = [
   { key: 'performance_one_on_ones', name: '1:1 Meetings', category: 'Performance', description: 'One-on-one meeting scheduling and notes.', sort_order: 410 },
   { key: 'performance_feedback', name: 'Feedback', category: 'Performance', description: 'Peer and manager feedback.', sort_order: 420 },
   { key: 'performance_pip', name: 'PIP', category: 'Performance', description: 'Performance improvement plans.', sort_order: 430 },
-  { key: 'hr_letters', name: 'Warning Letters & PIP', category: 'Performance', description: 'HR issues Attendance Warning Letters and Performance Improvement Plan letters from an editable template: preview each employee’s letter, then send it to their CrewCore app and email.', sort_order: 435, since: '2026-12' },
+  { key: 'hr_letters', name: 'Warning Letters & PIP', category: 'Performance', description: 'HR issues Verbal and Written Warning letters and Performance Improvement Plan letters from editable formats, and sends the PIP Review Record to the reporting manager: preview each letter, then send it to the CrewCore app and email.', sort_order: 435, since: '2026-12' },
   { key: 'performance_reviews', name: 'Performance Reviews', category: 'Performance', description: 'Review cycles: self review, manager review, calibration, final ratings, sharing results and acknowledgement.', sort_order: 440, since: '2026-10' },
 
   { key: 'salary_structure', name: 'Salary Structure', category: 'Payroll', description: 'Employee salary component structure.', sort_order: 500 },

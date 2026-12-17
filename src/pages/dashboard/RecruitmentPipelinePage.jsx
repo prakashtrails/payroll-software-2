@@ -6,20 +6,26 @@ import { showToast } from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
 import {
   listHeadcountRequests, listJobPostings, listAllReferrals, listOfferLetters,
-  listInterviewsForReferral, getPiqFormUrl, getResumeUrl, addCandidate,
-  advanceReferralStage, updateBgvStatus, updatePoliceVerificationStatus,
+  listInterviewsForReferral, getPiqFormUrl, getResumeUrl,
+  advanceReferralStage, updateBgvStatus, updatePoliceVerificationStatus, acknowledgePosition,
   RECRUITMENT_STAGES, TERMINAL_STAGES, ALL_STAGES, BGV_STATUSES, POLICE_VERIFICATION_STATUSES,
-  CANDIDATE_SOURCES, MANUAL_SOURCES, RESUME_ACCEPT, RESUME_MAX_BYTES,
+  CANDIDATE_SOURCES,
 } from '@/services/hiringService';
 import { fullName, fmt } from '@/lib/helpers';
 import { useFeatures } from '@/context/FeatureContext';
 import { listScreeningScores } from '@/services/atsService';
 import { VERDICTS } from '@/lib/ats/atsEngine';
+import { STAGE_GUIDE, canAdvance, mrfProgress, candidateMailto, recruitmentMailCc } from '@/lib/recruitmentSop';
+import { canApprove } from '@/lib/recruitmentFlow';
+import { getInviteForCandidate, JOINING_STATUS_BADGE } from '@/services/joiningService';
+import AddCandidateModal from '@/components/recruitment/AddCandidateModal';
+import ApproveCandidateModal from '@/components/recruitment/ApproveCandidateModal';
+import CandidateDetailsPanel from '@/components/recruitment/CandidateDetailsPanel';
+import JoiningLinkReadyModal from '@/components/JoiningLinkReadyModal';
 
 const STAGE_BADGE = (stage) => stage === 'Rejected' ? 'badge-danger' : stage === 'Withdrawn' ? 'badge-secondary' : 'badge-info';
 const HC_STATUS_BADGE = { Pending: 'badge-warning', Approved: 'badge-success', Rejected: 'badge-danger' };
 const SOURCE_BADGE = { Referral: 'badge-purple', Direct: 'badge-info', 'Careers Page': 'badge-success', 'Job Portal': 'badge-teal', Agency: 'badge-warning', 'Walk-in': 'badge-secondary' };
-const EMPTY_CANDIDATE = { job_posting_id: '', candidate_name: '', candidate_email: '', candidate_phone: '', source: 'Direct', notes: '' };
 
 export default function RecruitmentPipelinePage() {
   const { tenant, profile } = useAuth();
@@ -28,9 +34,9 @@ export default function RecruitmentPipelinePage() {
   const [tab, setTab] = useState(searchParams.get('candidate') ? 'candidates' : 'requisitions');
   const [filters, setFilters] = useState({ q: '', stage: 'active', source: '', posting: '' });
   const [showAdd, setShowAdd] = useState(false);
-  const [candidateForm, setCandidateForm] = useState(EMPTY_CANDIDATE);
-  const [candidateResume, setCandidateResume] = useState(null);
-  const [savingCandidate, setSavingCandidate] = useState(false);
+  const [approving, setApproving] = useState([]); // [{ referral, job }]
+  const [joinerLink, setJoinerLink] = useState(undefined); // drill-in candidate's live joiner link: undefined = loading
+  const [showLink, setShowLink] = useState(null);
 
   const [headcountRequests, setHeadcountRequests] = useState([]);
   const [jobPostings, setJobPostings] = useState([]);
@@ -39,6 +45,8 @@ export default function RecruitmentPipelinePage() {
   const [loading, setLoading] = useState(true);
   const { isEnabled } = useFeatures();
   const atsOn = isEnabled('ats_screening');
+  const aiOn = isEnabled('ats_ai');
+  const joiningOn = isEnabled('joining_forms');
   const [atsScores, setAtsScores] = useState({});
 
   const [pipelineFor, setPipelineFor] = useState(null); // headcount_request row
@@ -91,7 +99,18 @@ export default function RecruitmentPipelinePage() {
   const jobPostingIdsFor = (hcId) => jobPostings.filter((jp) => jp.headcount_request_id === hcId).map((jp) => jp.id);
   const candidatesFor = (hcId) => { const ids = jobPostingIdsFor(hcId); return referrals.filter((r) => ids.includes(r.job_posting_id)); };
 
+  const mrfFor = (hc) => mrfProgress(hc, jobPostings.filter((jp) => jp.headcount_request_id === hc.id), candidatesFor(hc.id));
+  const isAdmin = profile?.role === 'admin' || profile?.role === 'superadmin';
+  const mailCc = recruitmentMailCc(tenant);
+
   const openPipeline = (hc) => { setPipelineFor(hc); setDrillInto(null); };
+
+  const handleAcknowledge = async (hc) => {
+    const { error } = await acknowledgePosition(hc.id);
+    if (error) return showToast('Failed: ' + error.message, 'error');
+    showToast('Position request marked received', 'success');
+    fetchData();
+  };
 
   const openCandidate = async (referral) => {
     setDrillInto(referral);
@@ -101,6 +120,17 @@ export default function RecruitmentPipelinePage() {
     const { data } = await listInterviewsForReferral(referral.id);
     setCandidateInterviews(data);
   };
+
+  // The approved candidate's joiner link (HR only — the links are HR's), re-read when it changes.
+  const drillId = drillInto?.id;
+  const drillLinkId = drillInto?.joining_invite_id;
+  useEffect(() => {
+    if (!drillId || !drillLinkId || !isAdmin) { setJoinerLink(null); return undefined; }
+    let live = true;
+    setJoinerLink(undefined);
+    getInviteForCandidate(drillId).then(({ data }) => { if (live) setJoinerLink(data || null); });
+    return () => { live = false; };
+  }, [drillId, drillLinkId, isAdmin]);
 
   const closeModal = () => { setPipelineFor(null); setDrillInto(null); if (searchParams.get('candidate')) setSearchParams({}); };
   const backToCandidates = () => (pipelineFor ? setDrillInto(null) : closeModal());
@@ -114,24 +144,6 @@ export default function RecruitmentPipelinePage() {
     return !q || `${r.candidate_name} ${r.candidate_email} ${r.candidate_phone} ${r.job_postings?.title || ''}`.toLowerCase().includes(q);
   });
 
-  const handleAddCandidate = async () => {
-    const f = candidateForm;
-    if (!f.job_posting_id) return showToast('Choose the job posting', 'error');
-    if (f.candidate_name.trim().length < 2) return showToast('Enter the candidate name', 'error');
-    if (!f.candidate_email.trim() && !f.candidate_phone.trim()) return showToast('Enter an email or phone number', 'error');
-    if (candidateResume && candidateResume.size > RESUME_MAX_BYTES) return showToast('Resume must be 5 MB or smaller', 'error');
-    setSavingCandidate(true);
-    const { error } = await addCandidate(tenant.id, profile.id, f, candidateResume);
-    setSavingCandidate(false);
-    if (error) return showToast('Failed: ' + error.message, 'error');
-    showToast('Candidate added', 'success');
-    setShowAdd(false);
-    setCandidateForm(EMPTY_CANDIDATE);
-    setCandidateResume(null);
-    setTab('candidates');
-    fetchData();
-  };
-
   const openResume = async (path) => {
     const { url, error } = await getResumeUrl(path);
     if (error || !url) return showToast('Could not open resume', 'error');
@@ -141,9 +153,12 @@ export default function RecruitmentPipelinePage() {
   const currentStageIndex = drillInto ? RECRUITMENT_STAGES.indexOf(drillInto.stage) : -1;
   const isTerminal = drillInto && TERMINAL_STAGES.includes(drillInto.stage);
   const nextStage = currentStageIndex >= 0 && currentStageIndex < RECRUITMENT_STAGES.length - 1 ? RECRUITMENT_STAGES[currentStageIndex + 1] : null;
+  const advanceCheck = canAdvance(drillInto, nextStage);
+  const guide = drillInto ? STAGE_GUIDE[drillInto.stage] : null;
 
   const handleAdvance = async () => {
     if (!nextStage) return;
+    if (!advanceCheck.ok) return showToast(advanceCheck.reason, 'error');
     const { error } = await advanceReferralStage(drillInto.id, nextStage);
     if (error) return showToast('Failed: ' + error.message, 'error');
     showToast(`Moved to "${nextStage}"`, 'success');
@@ -206,7 +221,7 @@ export default function RecruitmentPipelinePage() {
   return (
     <>
       <Header title="Recruitment Pipeline" breadcrumb="Requisition to onboarding hand-off, in one place — mapped to the recruitment SOP"
-        actions={<button className="btn btn-primary" onClick={() => { setCandidateForm(EMPTY_CANDIDATE); setCandidateResume(null); setShowAdd(true); }}><i className="fas fa-user-plus" style={{ marginRight: 6 }} />Add Candidate</button>}
+        actions={<button className="btn btn-primary" onClick={() => setShowAdd(true)}><i className="fas fa-user-plus" style={{ marginRight: 6 }} />Add Candidate</button>}
       />
       <div className="tab-bar-wrap">
         <div className="tabs">
@@ -278,10 +293,10 @@ export default function RecruitmentPipelinePage() {
           <div className="card">
             <div className="table-wrap">
               <table>
-                <thead><tr><th>RR Number</th><th>Designation</th><th>Outlet</th><th>Recruiter</th><th>Approval</th><th>Candidates</th><th>Actions</th></tr></thead>
+                <thead><tr><th>RR Number</th><th>Designation</th><th>Outlet</th><th>Recruiter</th><th>Approval</th><th>MRF steps</th><th>Candidates</th><th>Actions</th></tr></thead>
                 <tbody>
                   {headcountRequests.length === 0 ? (
-                    <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 40 }}>No requisitions yet — start one from Headcount Requests.</td></tr>
+                    <tr><td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 40 }}>No requisitions yet — start one from Headcount Requests.</td></tr>
                   ) : headcountRequests.map((hc) => (
                     <tr key={hc.id}>
                       <td>{hc.rr_number ? <code style={{ fontSize: 11 }}>{hc.rr_number}</code> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
@@ -289,6 +304,7 @@ export default function RecruitmentPipelinePage() {
                       <td>{hc.outlet?.name || '—'}</td>
                       <td>{hc.assigned_recruiter_id ? fullName(hc.recruiter) : <span style={{ color: 'var(--text-muted)' }}>Unassigned</span>}</td>
                       <td><span className={`badge ${HC_STATUS_BADGE[hc.status]}`}>{hc.status}</span></td>
+                      <td>{(() => { const m = mrfFor(hc); return <span className={`badge ${m.complete ? 'badge-success' : 'badge-warning'}`} title={m.steps.filter((x) => !x.done).map((x) => x.label).join(', ') || 'All 5 done'}>{m.doneCount}/5</span>; })()}</td>
                       <td>{candidatesFor(hc.id).length}</td>
                       <td><button className="btn btn-outline btn-sm" onClick={() => openPipeline(hc)}>View Pipeline</button></td>
                     </tr>
@@ -307,6 +323,21 @@ export default function RecruitmentPipelinePage() {
         width="640px"
         footer={<button className="btn btn-outline" onClick={closeModal}>Close</button>}
       >
+        {pipelineFor && !drillInto && (
+          <div style={{ marginBottom: 14 }}>
+            <label className="form-label">MRF – Screening steps{pipelineFor.rr_number ? ` · ${pipelineFor.rr_number}` : ''}</label>
+            {mrfFor(pipelineFor).steps.map((st, i) => (
+              <div key={st.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, padding: '3px 0' }}>
+                <i className={`fas ${st.done ? 'fa-circle-check' : 'fa-circle'}`} style={{ color: st.done ? 'var(--success)' : 'var(--text-muted)' }} />
+                <span style={{ flex: 1 }}>{i + 1}. {st.label} <span style={{ color: 'var(--text-muted)' }}>· {st.owner}</span></span>
+                {st.key === 'received' && !st.done && (isAdmin || pipelineFor.assigned_recruiter_id === profile?.id) && (
+                  <button className="btn btn-outline btn-sm" onClick={() => handleAcknowledge(pipelineFor)}>Mark received</button>
+                )}
+                {st.key === 'received' && st.done && <span style={{ color: 'var(--text-muted)' }}>{fmt.date(pipelineFor.position_received_at)}</span>}
+              </div>
+            ))}
+          </div>
+        )}
         {pipelineFor && !drillInto && (
           candidatesFor(pipelineFor.id).length === 0 ? (
             <div style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 16 }}>No candidates yet for this requisition.</div>
@@ -335,7 +366,7 @@ export default function RecruitmentPipelinePage() {
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
               <span className={`badge ${SOURCE_BADGE[drillInto.source || 'Referral']}`}>{drillInto.source || 'Referral'}</span>
               {drillInto.job_postings?.title && <span><i className="fas fa-briefcase" style={{ marginRight: 4 }} />{drillInto.job_postings.title}</span>}
-              {drillInto.candidate_email && <a href={`mailto:${drillInto.candidate_email}`}>{drillInto.candidate_email}</a>}
+              {drillInto.candidate_email && <a href={candidateMailto(drillInto.candidate_email, tenant)} title={mailCc ? `Opens a mail with ${mailCc} in CC` : undefined}>{drillInto.candidate_email}</a>}
               {drillInto.candidate_phone && <a href={`tel:${drillInto.candidate_phone}`}>{drillInto.candidate_phone}</a>}
               {drillInto.resume_file_path && <button className="btn btn-outline btn-sm" onClick={() => openResume(drillInto.resume_file_path)}><i className="fas fa-file-lines" style={{ marginRight: 4 }} />Resume</button>}
               {atsOn && drillInto.resume_file_path && (
@@ -345,6 +376,31 @@ export default function RecruitmentPipelinePage() {
               )}
             </div>
             {drillInto.notes && <p style={{ fontSize: 12, whiteSpace: 'pre-wrap', background: 'var(--bg)', padding: 10, borderRadius: 8, margin: '0 0 12px' }}>{drillInto.notes}</p>}
+
+            <CandidateDetailsPanel referral={drillInto} useAi={aiOn} onSaved={fetchData} />
+
+            {isAdmin && joiningOn && (drillInto.joining_invite_id ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+                <i className="fas fa-id-card" style={{ color: 'var(--success)' }} />
+                <span>Approved — joiner link</span>
+                {joinerLink === undefined ? <span style={{ color: 'var(--text-muted)' }}>…</span> : joinerLink ? (
+                  <>
+                    <span className="badge badge-info">{joinerLink.temp_code}</span>
+                    <span className={`badge ${JOINING_STATUS_BADGE[joinerLink.status] || 'badge-secondary'}`}>{joinerLink.status}</span>
+                    <button className="btn btn-outline btn-sm" onClick={() => setShowLink(joinerLink)}><i className="fas fa-link" style={{ marginRight: 4 }} />Send link</button>
+                    <button className="btn btn-outline btn-sm" onClick={() => navigate(`/joining-forms?id=${joinerLink.id}`)}>Open joining form</button>
+                  </>
+                ) : null}
+              </div>
+            ) : !isTerminal && (
+              <div style={{ marginBottom: 12 }}>
+                <button className="btn btn-success btn-sm" disabled={!canApprove(drillInto).ok} title={canApprove(drillInto).reason || undefined}
+                  onClick={() => setApproving([{ referral: drillInto, job: jobPostings.find((jp) => jp.id === drillInto.job_posting_id) }])}>
+                  <i className="fas fa-user-check" style={{ marginRight: 4 }} />Approve & send joiner link
+                </button>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 8 }}>Creates their joining form link with the documents to upload.</span>
+              </div>
+            ))}
 
             {isTerminal ? (
               <div style={{ marginBottom: 16 }}>
@@ -361,9 +417,18 @@ export default function RecruitmentPipelinePage() {
               </div>
             )}
 
+            {!isTerminal && guide && (
+              <div style={{ background: 'var(--bg)', borderRadius: 8, padding: '10px 12px', marginBottom: 12, fontSize: 12 }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>{guide.step} · {guide.owner}</div>
+                <ul style={{ margin: 0, paddingLeft: 18 }}>{guide.todo.map((t) => <li key={t}>{t}</li>)}</ul>
+                {mailCc && <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>Keep {mailCc} in CC on every recruitment mail.</div>}
+              </div>
+            )}
+
             {!isTerminal && (
-              <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-                {nextStage && <button className="btn btn-primary btn-sm" onClick={handleAdvance}>Advance to "{nextStage}" →</button>}
+              <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+                {nextStage && <button className="btn btn-primary btn-sm" onClick={handleAdvance} disabled={!advanceCheck.ok} title={advanceCheck.reason || undefined}>Advance to "{nextStage}" →</button>}
+                {nextStage && !advanceCheck.ok && <span style={{ fontSize: 11, color: 'var(--warning)' }}>{advanceCheck.reason}</span>}
                 {rejecting ? (
                   <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input className="form-input" style={{ fontSize: 12, padding: '4px 8px' }} placeholder="Rejection reason…" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
@@ -428,39 +493,15 @@ export default function RecruitmentPipelinePage() {
         )}
       </Modal>
 
-      <Modal show={showAdd} onClose={() => setShowAdd(false)} title="Add Candidate" width="560px"
-        footer={<>
-          <button className="btn btn-outline" onClick={() => setShowAdd(false)}>Cancel</button>
-          <button className="btn btn-primary" onClick={handleAddCandidate} disabled={savingCandidate}>{savingCandidate ? 'Saving…' : 'Add Candidate'}</button>
-        </>}
-      >
-        <div className="form-group">
-          <label className="form-label">Job posting *</label>
-          <select className="form-select" value={candidateForm.job_posting_id} onChange={(e) => setCandidateForm({ ...candidateForm, job_posting_id: e.target.value })}>
-            <option value="">Choose…</option>
-            {jobPostings.filter((jp) => jp.status !== 'Closed').map((jp) => <option key={jp.id} value={jp.id}>{jp.title}{jp.department ? ` · ${jp.department}` : ''}</option>)}
-          </select>
-          {jobPostings.length === 0 && <div className="form-hint">Create a job posting first (Recruitment → Job Postings).</div>}
-        </div>
-        <div className="form-row">
-          <div className="form-group"><label className="form-label">Full name *</label>
-            <input className="form-input" maxLength={100} value={candidateForm.candidate_name} onChange={(e) => setCandidateForm({ ...candidateForm, candidate_name: e.target.value })} /></div>
-          <div className="form-group"><label className="form-label">Source</label>
-            <select className="form-select" value={candidateForm.source} onChange={(e) => setCandidateForm({ ...candidateForm, source: e.target.value })}>
-              {MANUAL_SOURCES.map((src) => <option key={src}>{src}</option>)}
-            </select></div>
-        </div>
-        <div className="form-row">
-          <div className="form-group"><label className="form-label">Email</label>
-            <input className="form-input" type="email" value={candidateForm.candidate_email} onChange={(e) => setCandidateForm({ ...candidateForm, candidate_email: e.target.value })} /></div>
-          <div className="form-group"><label className="form-label">Phone</label>
-            <input className="form-input" type="tel" value={candidateForm.candidate_phone} onChange={(e) => setCandidateForm({ ...candidateForm, candidate_phone: e.target.value })} /></div>
-        </div>
-        <div className="form-group"><label className="form-label">Resume (PDF/Word, max 5 MB)</label>
-          <input className="form-input" type="file" accept={RESUME_ACCEPT} onChange={(e) => setCandidateResume(e.target.files?.[0] || null)} /></div>
-        <div className="form-group"><label className="form-label">Notes</label>
-          <textarea className="form-input" rows={3} value={candidateForm.notes} onChange={(e) => setCandidateForm({ ...candidateForm, notes: e.target.value })} placeholder="Current CTC, notice period, agency name…" /></div>
-      </Modal>
+      <AddCandidateModal show={showAdd} onClose={() => setShowAdd(false)} tenantId={tenant?.id} profileId={profile?.id}
+        jobs={jobPostings} candidates={referrals} useAi={aiOn && atsOn}
+        onAdded={() => { setShowAdd(false); setTab('candidates'); fetchData(); }} />
+
+      <ApproveCandidateModal targets={approving} tenant={tenant} profile={profile}
+        onClose={() => setApproving([])}
+        onDone={() => fetchData()} />
+
+      <JoiningLinkReadyModal invite={showLink} company={tenant?.company_name || ''} onClose={() => setShowLink(null)} />
     </>
   );
 }

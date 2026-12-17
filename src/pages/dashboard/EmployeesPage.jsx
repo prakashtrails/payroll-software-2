@@ -23,6 +23,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { fmt, getInitials, getAvatarColor, todayStr, fullName, resolveEmployeeCredentials, isRaniwalaTenant, isHrSupport, parseWeeklyHoliday, formatWeeklyHoliday, WEEKDAY_LABELS, weeklyOffLabel } from '@/lib/helpers';
 import { parseImportFile, runBulkImport, downloadSampleCSV, resolveLoginEmail, isValidEmail } from '@/lib/employeeImport';
+import { bankNameProblem } from '@/lib/salarySheetReview';
 import { startProcess as startOnboardingProcess } from '@/services/onboardingService';
 import { advanceReferralStage } from '@/services/hiringService';
 import { markInviteJoined, listInvitesForEmployee, getOrCreateDocumentLink } from '@/services/joiningService';
@@ -776,7 +777,7 @@ const EMPTY_FORM = {
   first_name: '', middle_name: '', last_name: '', email: '', phone: '',
   department: '', designation: '', division: '', divisionNew: '', join_date: '', date_of_birth: '', ctc: '',
   salary_ctc: '', actual_gross: '',
-  bank_acc: '', ifsc_code: '', pan: '', aadhar: '', role: 'employee',
+  bank_acc: '', bank_name: '', ifsc_code: '', pan: '', aadhar: '', role: 'employee',
   weekly_holiday: 'Sunday', shift_id: '', leave_allocation: 0, opening_earned_leave: '',
   country: 'India', passport_number: '', work_permit_number: '', work_permit_expiry: '',
   compliance_enabled: false,
@@ -1096,12 +1097,11 @@ export default function EmployeesPage() {
   const openModal = (emp = null, prefill = null) => {
     setEditEmp(emp);
     setPrefillReferralId(prefill?.referral_id || null);
-    setPrefillJoining(prefill?.joining_invite_id && !emp
-      ? { id: prefill.joining_invite_id, bank_name: prefill.bank_name || '' }
-      : null);
-    // The joiner's IFSC lands in the form's IFSC field (HR can correct it).
-    const { joining_invite_id: _j, bank_name: _b, ...formPrefill } = prefill || {};
+    setPrefillJoining(prefill?.joining_invite_id && !emp ? { id: prefill.joining_invite_id } : null);
+    // The joiner's bank name and IFSC land in the form's fields (HR can correct them).
+    const { joining_invite_id: _j, ...formPrefill } = prefill || {};
     if (formPrefill.ifsc_code) formPrefill.ifsc_code = String(formPrefill.ifsc_code).trim().toUpperCase();
+    if (formPrefill.bank_name != null) formPrefill.bank_name = String(formPrefill.bank_name).trim();
     // A new employee starts in the outlet being viewed; their code follows it.
     // Raniwala: probation is mandatory, 6 months at least, and HR must say
     // whether retention applies (no default answer).
@@ -1131,6 +1131,7 @@ export default function EmployeesPage() {
       salary_ctc: emp.salary_ctc ?? '',
       actual_gross: emp.actual_gross ?? '',
       bank_acc: emp.bank_acc || '',
+      bank_name: emp.bank_name || '',
       ifsc_code: emp.ifsc_code || '',
       pan: emp.pan || '',
       aadhar: emp.aadhar || '',
@@ -1319,6 +1320,13 @@ export default function EmployeesPage() {
     // Checked when typed or changed, so an old odd value never blocks a save.
     const ifscTyped = (form.ifsc_code || '').trim().toUpperCase();
     if (ifscTyped && ifscTyped !== (editEmp?.ifsc_code || '').trim().toUpperCase() && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.ifsc_code.trim().toUpperCase())) return showToast('Enter a valid IFSC code (e.g. HDFC0001234)', 'error');
+    // The salary sheet review flags a bank name that is an IFSC or has no
+    // letters; stop it here when typed or changed (an old value never blocks).
+    const bankNameTyped = (form.bank_name || '').trim().replace(/\s+/g, ' ');
+    if (bankNameTyped && bankNameTyped !== (editEmp?.bank_name || '').trim().replace(/\s+/g, ' ')) {
+      const problem = bankNameProblem(bankNameTyped);
+      if (problem) return showToast(`${problem} — type the bank's name (e.g. HDFC Bank); the code goes in IFSC Code`, 'error');
+    }
     if (!form.ctc || parseFloat(form.ctc) <= 0) return showToast(salaryPrivate ? 'Valid Monthly Gross Salary is required' : 'Valid Monthly CTC is required', 'error');
     // Outlet-coded company (IndWell): the employee code comes from the outlet.
     if (!editEmp && !form.outlet_id && outlets.some((o) => o.employee_code_prefix)) {
@@ -1397,6 +1405,7 @@ export default function EmployeesPage() {
       date_of_birth: form.date_of_birth || null,
       ctc: parseFloat(form.ctc) || 0,
       bank_acc: form.bank_acc.trim(),
+      bank_name: (form.bank_name || '').trim().replace(/\s+/g, ' '),
       ifsc_code: (form.ifsc_code || '').trim().toUpperCase(),
       pan: form.pan.trim(),
       aadhar: form.aadhar.trim(),
@@ -1552,6 +1561,7 @@ export default function EmployeesPage() {
             date_of_birth: profileData.date_of_birth,
             division: profileData.division,
             ...(profileData.ifsc_code ? { ifsc_code: profileData.ifsc_code } : {}),
+            ...(profileData.bank_name ? { bank_name: profileData.bank_name } : {}),
             overtime_applicable: profileData.overtime_applicable,
             comp_off_eligible: profileData.comp_off_eligible,
             probation_months: profileData.probation_months,
@@ -1581,18 +1591,15 @@ export default function EmployeesPage() {
         // the Recruitment Pipeline, so auto-start onboarding and advance the
         // candidate's stage instead of leaving HR to do both by hand.
         if (prefillReferralId && userId) {
-          const { error: onbErr } = await startOnboardingProcess(tenant.id, userId, { referral_id: prefillReferralId }, profile.id);
+          const { error: onbErr } = await startOnboardingProcess(tenant.id, userId, { referral_id: prefillReferralId, join_date: form.join_date || null }, profile.id);
           if (onbErr) showToast('Employee created, but onboarding could not be auto-started: ' + onbErr.message, 'warning');
           await advanceReferralStage(prefillReferralId, 'Sent to Induction');
           setPrefillReferralId(null);
         }
 
         // Finalised from Joining Forms: link the joining record (status
-        // Joined) and carry over the bank name the joiner typed (the IFSC
-        // came in through the form).
+        // Joined). The joiner's bank name and IFSC came in through the form.
         if (prefillJoining && userId) {
-          const bankPatch = prefillJoining.bank_name ? { bank_name: prefillJoining.bank_name } : {};
-          if (Object.keys(bankPatch).length) await updateEmployee(userId, bankPatch);
           const { error: joinErr } = await markInviteJoined(prefillJoining.id, userId);
           if (joinErr) showToast('Employee created, but the joining form could not be marked Joined: ' + joinErr.message, 'warning');
           setPrefillJoining(null);
@@ -2297,6 +2304,18 @@ export default function EmployeesPage() {
               placeholder="Enter bank account number"
             />
             <div className="form-hint">9-18 digit account number, numbers only.</div>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Bank Name</label>
+            <input
+              className="form-input"
+              value={form.bank_name}
+              onChange={(e) => setForm({ ...form, bank_name: e.target.value.slice(0, 60) })}
+              maxLength={60}
+              autoComplete="off"
+              placeholder="e.g. HDFC Bank"
+            />
+            <div className="form-hint">The bank's name, not the IFSC. An HDFC account with no IFSC is still paid on the account number alone.</div>
           </div>
           <div className="form-group">
             <label className="form-label">IFSC Code</label>

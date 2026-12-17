@@ -486,6 +486,19 @@ const EDU_PATTERNS = [
   ['10th', '10th', /\b10th\b|\bclass (x|10|ten)\b|\bs\.?\s?s\.?\s?c\b|\bmatric(ulation)?\b|\bhigh school\b|\bsecondary school\b/],
 ];
 
+/**
+ * The first qualification one line names ("B.Com", "12th", "MBA"), or null —
+ * for reading a resume's education rows one by one (candidateDetails.js).
+ */
+export function qualificationOf(line) {
+  const text = String(line || '');
+  const lower = text.toLowerCase();
+  for (const [level, label, re, cs] of EDU_PATTERNS) {
+    if (re.test(cs ? text : lower)) return { level, label };
+  }
+  return null;
+}
+
 /** Highest (or, for a job description, lowest) education level the text mentions, with what was seen. */
 export function detectEducation(text, lower, { lowest = false } = {}) {
   const seen = [];
@@ -673,6 +686,35 @@ export function sanitizeAiReading(raw) {
     skills: aiList(raw.skills),
     locations: aiList(raw.locations, 10),
     summary: String(raw.summary || '').trim().slice(0, 600),
+    // Name parts, father's name, DOB, address, education rows — for the Add
+    // Candidate form only (candidateDetails.js detailsFromAi); never scored.
+    personal: sanitizeAiPersonal(raw.personal),
+  };
+}
+
+const aiText = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+function sanitizeAiPersonal(p) {
+  if (!p || typeof p !== 'object') return null;
+  return {
+    first_name: aiText(p.first_name, 60),
+    middle_name: aiText(p.middle_name, 60),
+    last_name: aiText(p.last_name, 60),
+    father_name: aiText(p.father_name, 100),
+    date_of_birth: /^\d{4}-\d{2}-\d{2}$/.test(String(p.date_of_birth || '')) ? String(p.date_of_birth) : '',
+    gender: ['Male', 'Female', 'Other'].includes(p.gender) ? p.gender : '',
+    address: aiText(p.address, 300),
+    city: aiText(p.city, 60),
+    state: aiText(p.state, 60),
+    pincode: /^\d{6}$/.test(String(p.pincode || '')) ? String(p.pincode) : '',
+    languages: aiText(p.languages, 120),
+    current_company: aiText(p.current_company, 120),
+    education: (Array.isArray(p.education) ? p.education : []).slice(0, 8).map((e) => ({
+      qualification: aiText(e?.qualification, 80),
+      institute: aiText(e?.institute, 120),
+      board: aiText(e?.board, 80),
+      year: /^(19|20)\d{2}$/.test(String(e?.year || '')) ? String(e.year) : '',
+      score: aiText(e?.score, 30),
+    })).filter((e) => e.qualification || e.institute),
   };
 }
 

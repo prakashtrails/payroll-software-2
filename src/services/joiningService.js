@@ -103,7 +103,12 @@ export async function listInvites(tenantId) {
   return { data: data || [], error };
 }
 
-export async function createInvite(tenantId, createdBy, form, docTypes) {
+/**
+ * `candidate` (optional, 20261216_1): the recruitment candidate this link is
+ * for — { referral_id, prefill } — so the database ties the two together and
+ * the joiner's form opens with what the resume already gave.
+ */
+export async function createInvite(tenantId, createdBy, form, docTypes, candidate = null) {
   const expires = new Date(Date.now() + (Number(form.valid_days) || JOINING_LINK_DAYS) * 86400000);
   const requiredDocs = docTypes
     .filter((d) => form.docs[d.id]?.ask)
@@ -120,6 +125,7 @@ export async function createInvite(tenantId, createdBy, form, docTypes) {
     expected_join_date: form.expected_join_date || null,
     required_docs: requiredDocs,
     expires_at: expires.toISOString(),
+    ...(candidate?.referral_id ? { referral_id: candidate.referral_id, prefill: candidate.prefill || {} } : {}),
   }]).select(INVITE_COLUMNS).single();
   return { data, error };
 }
@@ -194,6 +200,14 @@ export async function listSubmissions(inviteId) {
 }
 
 /** Joining form + document links of one employee, newest first (Edit Employee). */
+/** The live joiner link made for a recruitment candidate, if any. */
+export async function getInviteForCandidate(referralId) {
+  const { data, error } = await supabase.from('joining_invites')
+    .select(INVITE_COLUMNS).eq('referral_id', referralId).neq('status', 'Cancelled')
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  return { data: data || null, error };
+}
+
 export async function listInvitesForEmployee(profileId) {
   const { data } = await supabase.from('joining_invites')
     .select('id, kind, temp_code, status, submitted_at').eq('profile_id', profileId).order('created_at', { ascending: false });

@@ -1,5 +1,5 @@
 import { CalendarRange, ChevronRight, ClipboardCheck, Target, UsersRound } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Avatar, Badge, Card, CardHeader, cx, EmptyState, ErrorState, PageHeader, Skeleton, Tabs } from '@/crew/components/ui';
 import { useAuth } from '@/crew/lib/auth';
@@ -8,6 +8,7 @@ import { fmtDate } from '@/crew/lib/format';
 import { currentCycle, PHASES, PLAN_STATUS, REVIEW_STATUS, useCycles, useMyReviews, usePlans } from '@/crew/lib/pms';
 import { Cycles } from './Cycles';
 import { Kpis } from './Kpis';
+import { KRA_EDITOR_ROLES, Kras } from './Kras';
 import { GoalPlan } from './GoalPlan';
 import { ReviewSheet } from './ReviewSheet';
 /** One performance screen for everyone: my goals and reviews, my team's, and running cycles for HR. */
@@ -19,15 +20,23 @@ export function PerformancePage() {
     const isEmployee = !!me?.employee;
     const manages = canForOthers('pms.goal.manage') || (reviews.data?.asReviewer.length ?? 0) > 0;
     const hr = can('pms.cycle.manage');
+    // KRAs with their KPIs, per employee: HR and managers enter them, the employee sees them (here and in the app).
+    const kraTab = features.goals && (isEmployee || KRA_EDITOR_ROLES.has(me?.role)) ? [{ id: 'kras', label: KRA_EDITOR_ROLES.has(me?.role) ? 'KRA & KPI' : 'My KRAs' }] : [];
     const tabs = [
         // Goals and KPIs come with "Goals & Scorecards", reviews with "Performance Reviews" (Toggle Services).
-        ...(isEmployee ? [{ id: 'goals', label: 'My goals' }, ...(features.goals ? [{ id: 'kpis', label: 'KPIs' }] : []), ...(features.reviews ? [{ id: 'reviews', label: 'My reviews' }] : [])] : hr && features.goals ? [{ id: 'kpis', label: 'KPIs' }] : []),
+        ...(isEmployee ? [{ id: 'goals', label: 'My goals' }, ...kraTab, ...(features.goals ? [{ id: 'kpis', label: 'KPIs' }] : []), ...(features.reviews ? [{ id: 'reviews', label: 'My reviews' }] : [])] : [...kraTab, ...(hr && features.goals ? [{ id: 'kpis', label: 'KPIs' }] : [])]),
         ...(manages ? [{ id: 'team', label: 'My team', count: (reviews.data?.asReviewer ?? []).filter((r) => r.status === 'self_submitted' || r.status === 'manager_in_progress').length }] : []),
         ...(hr ? [{ id: 'cycles', label: 'Review cycles' }] : []),
     ];
     const [params] = useSearchParams();
-    // Notification links open a tab directly (?tab=kpis).
-    const [tab, setTab] = useState(() => (params.get('tab') === 'kpis' ? 'kpis' : null));
+    // Notification links open a tab directly (?tab=kpis, ?tab=kras).
+    const [tab, setTab] = useState(() => (['kpis', 'kras'].includes(params.get('tab')) ? params.get('tab') : null));
+    // The sidebar links to ?tab=… while this page may already be open: follow the address.
+    const linkedTab = params.get('tab');
+    useEffect(() => {
+        if (linkedTab === 'kpis' || linkedTab === 'kras')
+            setTab(linkedTab);
+    }, [linkedTab]);
     const current = tabs.some((t) => t.id === tab) ? tab : tabs[0]?.id ?? 'goals';
     const cycle = currentCycle(cycles.data);
     return (<div>
@@ -36,6 +45,7 @@ export function PerformancePage() {
       {tabs.length > 1 && <div className="mb-6"><Tabs value={current} onChange={setTab} tabs={tabs}/></div>}
       {cycles.error ? <ErrorState error={cycles.error} retry={() => cycles.refetch()}/> : cycles.isLoading ? <Skeleton className="h-64"/> : (<>
           {current === 'goals' && (cycle && me?.employee ? <GoalPlan cycle={cycle} employeeId={me.employee.id} mode="self"/> : <NoCycle hr={hr}/>)}
+          {current === 'kras' && <Kras />}
           {current === 'kpis' && <Kpis manages={manages || canForOthers('pms.goal.manage')} hr={can('pms.goal.company.manage')}/>}
           {current === 'reviews' && <MyReviews />}
           {current === 'team' && (cycle ? <Team cycle={cycle} reviewsOn={features.reviews}/> : <NoCycle hr={hr}/>)}

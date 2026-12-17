@@ -1,7 +1,10 @@
 import { supabase } from '@/lib/supabase';
-import { LETTER_TYPES, concernLines } from '@/lib/hrLetters';
+import { LETTER_TYPES, FIRST_WARNING_TYPES, concernLines, isoFromLetterDate } from '@/lib/hrLetters';
 
 // HR Letters (20261207_1): Attendance Warning Letter and PIP letter.
+// 14 Dec 2026 (20261214_1): Verbal / Written Warning letters and the PIP Review
+// Record, which is sent to the employee's reporting manager (the row's
+// profile_id is the manager; fields.about_profile_id is the employee).
 
 const EMPLOYEE_COLUMNS = 'id, first_name, middle_name, last_name, employee_id, essl_employee_code, designation, department, division, outlet_id, outlet_location, manager_id, hod_id, email, role, status';
 
@@ -65,6 +68,61 @@ export async function listIssuedLetters(tenantId, { letterType } = {}) {
   return { data: data || [], error };
 }
 
+/**
+ * Open PIPs (In Process) for the PIP Review Record, each with its goals and
+ * the date of the PIP letter that started it (if it was started by one).
+ */
+export async function listOpenPipsForReview(tenantId) {
+  const { data: pips, error } = await supabase
+    .from('pips')
+    .select('id, profile_id, manager_id, start_date, end_date, reason, status, pip_goals(title)')
+    .eq('tenant_id', tenantId)
+    .eq('status', 'In Process')
+    .order('created_at', { ascending: false });
+  if (error) return { data: [], error };
+  const ids = (pips || []).map((p) => p.id);
+  const letterDate = new Map();
+  if (ids.length) {
+    const { data: ls } = await supabase
+      .from('hr_letters').select('pip_id, issued_at, fields')
+      .eq('tenant_id', tenantId).eq('letter_type', 'pip').in('pip_id', ids);
+    for (const l of ls || []) letterDate.set(l.pip_id, isoFromLetterDate(l.fields?.letter_date) || String(l.issued_at).slice(0, 10));
+  }
+  return { data: (pips || []).map((p) => ({ ...p, letter_date: letterDate.get(p.id) || null })), error: null };
+}
+
+/**
+ * The verbal warning each employee was last given, as recorded by their
+ * latest Verbal Warning Letter: Map(profile_id → 'YYYY-MM-DD'), for the
+ * Written Warning's "A verbal warning … was given to you on".
+ */
+export async function latestFirstWarnings(tenantId, profileIds) {
+  const out = new Map();
+  if (!profileIds?.length) return { data: out, error: null };
+  const { data, error } = await supabase
+    .from('hr_letters').select('profile_id, issued_at, fields')
+    .eq('tenant_id', tenantId).in('letter_type', FIRST_WARNING_TYPES).in('profile_id', profileIds)
+    .order('issued_at', { ascending: true });
+  for (const l of data || []) {
+    out.set(l.profile_id, isoFromLetterDate(l.fields?.verbal_warning_date) || isoFromLetterDate(l.fields?.letter_date) || String(l.issued_at).slice(0, 10));
+  }
+  return { data: out, error };
+}
+
+/**
+ * The letters of one PIP: the PIP letter and the review records sent for it
+ * (16 Dec 2026). HR sees them all; anyone else only those addressed to them
+ * (a manager, the review records they were sent) — row security decides.
+ */
+export async function listPipLetters(pipId) {
+  const { data, error } = await supabase
+    .from('hr_letters')
+    .select('id, letter_type, subject, body_html, letterhead, issued_at, fields')
+    .eq('pip_id', pipId)
+    .order('issued_at', { ascending: true });
+  return { data: data || [], error };
+}
+
 /** The signed-in employee's own letters. */
 export async function listMyLetters(profileId) {
   const { data, error } = await supabase
@@ -82,7 +140,9 @@ export async function markLetter(letterId, acknowledge = false) {
 }
 
 /**
- * Issues a batch. `letters`: [{ emp, bodyHtml, fields, concerns, managerId }].
+ * Issues a batch. `letters`: [{ emp, bodyHtml, fields, concerns, managerId, subject?, pipId? }].
+ * `emp` is who the letter goes to: the employee, or for a PIP Review Record
+ * their reporting manager (with `pipId` the PIP it reviews).
  * For a PIP each letter also starts a PIP (Performance > PIP) with the
  * concerns as its goals. Then every employee gets an in-app notification
  * (the app_notifications trigger pushes it to the CrewCore app) and the
@@ -92,9 +152,12 @@ export async function issueLetters({ tenantId, issuedBy, letterType, subject, le
   const meta = LETTER_TYPES[letterType];
   const pipErrors = [];
   const rows = [];
+  // PIPs this batch starts (a PIP Review Record points at an existing one,
+  // which must never be taken back).
+  const startedPipIds = [];
 
   for (const l of letters) {
-    let pipId = null;
+    let pipId = l.pipId || null;
     if (letterType === 'pip') {
       const concerns = concernLines(l.concerns);
       const { data: pip, error: pipErr } = await supabase
@@ -118,6 +181,7 @@ export async function issueLetters({ tenantId, issuedBy, letterType, subject, le
         continue;
       }
       pipId = pip.id;
+      startedPipIds.push(pipId);
       if (concerns.length) {
         const { error: goalErr } = await supabase.from('pip_goals').insert(
           concerns.map((title) => ({ pip_id: pipId, title, description: '', target_date: l.pipEnd || null })),
@@ -125,6 +189,7 @@ export async function issueLetters({ tenantId, issuedBy, letterType, subject, le
         if (goalErr) {
           pipErrors.push(`${l.fields.employee_name} (goals): ${goalErr.message}`);
           await supabase.from('pips').delete().eq('id', pipId);
+          startedPipIds.pop();
           continue;
         }
       }
@@ -133,7 +198,7 @@ export async function issueLetters({ tenantId, issuedBy, letterType, subject, le
       tenant_id: tenantId,
       profile_id: l.emp.id,
       letter_type: letterType,
-      subject,
+      subject: l.subject || subject,
       body_html: l.bodyHtml,
       letterhead: letterhead || null,
       fields: { ...common, ...l.plainFields },
@@ -147,11 +212,15 @@ export async function issueLetters({ tenantId, issuedBy, letterType, subject, le
     return { letters: [], pipErrors, emailResult: null, error: { message: 'No letter was issued — the PIP could not be started' } };
   }
 
-  const { data: saved, error } = await supabase.from('hr_letters').insert(rows).select('id, profile_id, body_html, letterhead');
+  const { data: saved, error: insErr } = await supabase.from('hr_letters').insert(rows).select('id, profile_id, body_html, letterhead, fields');
+  // 23514: the database does not know this letter type yet (20261214_1 not applied).
+  const error = insErr?.code === '23514' && /letter_type/.test(insErr.message || '')
+    ? { ...insErr, message: `${meta.label} letters need the database update 20261214_1 (hr_letters_more_types) — ask the admin to apply it` }
+    : insErr;
   if (error) {
     // No letter was saved: take back the PIPs this batch just started (their
     // goals go with them), so issuing again does not leave a second PIP.
-    const pipIds = rows.map((r) => r.pip_id).filter(Boolean);
+    const pipIds = startedPipIds;
     if (pipIds.length) {
       const { error: undoErr } = await supabase.from('pips').delete().in('id', pipIds);
       if (undoErr) pipErrors.push(`PIPs started for this batch could not be removed: ${undoErr.message}`);
@@ -166,7 +235,9 @@ export async function issueLetters({ tenantId, issuedBy, letterType, subject, le
     actor_id: issuedBy,
     type: 'hr_letter',
     title: meta.notifyTitle,
-    body: 'HR has issued you a letter. Open it to read and acknowledge.',
+    body: meta.toManager
+      ? `HR has sent you ${s.fields?.employee_name || 'your team member'}'s PIP review record to complete.`
+      : 'HR has issued you a letter. Open it to read and acknowledge.',
     link_key: 'hr_letters',
     related_id: s.id,
   }));
